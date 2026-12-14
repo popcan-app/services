@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+target=${1:-latest}
+arches=${2:-x86_64,arm64}
+
+refs=$(curl -fsSL "https://api.github.com/repos/microg/GmsCore/git/matching-refs/tags/v0.3.")
+
+if [[ $target == latest ]]; then
+  row=$(jq -c '
+    [ .[]
+      | (.ref | sub("^refs/tags/"; "")) as $tag
+      | select($tag | test("^v0\\.3\\.[0-9]+(\\.[0-9]+)?\\.[0-9]{6}$"))
+      | {tag: $tag, version: ($tag | sub("^v"; "")), parts: ($tag | sub("^v"; "") | split(".") | map(tonumber)), sha: .object.sha}
+    ] | max_by(.parts) // error("no upstream release tag found")
+  ' <<<"$refs")
+else
+  tag=$target
+  [[ $tag == v* ]] || tag="v$tag"
+  row=$(jq -c --arg t "$tag" '
+    [ .[]
+      | (.ref | sub("^refs/tags/"; "")) as $tag
+      | select($tag == $t)
+      | {tag: $tag, version: ($tag | sub("^v"; "")), sha: .object.sha}
+    ] | .[0] // error("release tag \($t) not found")
+  ' <<<"$refs")
+fi
+
+tag=$(jq -r .tag <<<"$row")
+version=$(jq -r .version <<<"$row")
+sha=$(jq -r .sha <<<"$row")
+
+jq -c --arg arches "$arches" --arg tag "$tag" --arg version "$version" --arg sha "$sha" \
+  '[ ($arches | split(",") | .[] | select(. != "")) as $a | {version: $version, tag: $tag, commit: $sha, arch: $a} ]' <<<"null"

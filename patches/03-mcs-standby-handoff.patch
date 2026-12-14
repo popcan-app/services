@@ -1,0 +1,94 @@
+diff --git a/play-services-base/core/src/main/kotlin/org/microg/gms/checkin/LastCheckinInfo.kt b/play-services-base/core/src/main/kotlin/org/microg/gms/checkin/LastCheckinInfo.kt
+index 5fd755b..8c8f294 100644
+--- a/play-services-base/core/src/main/kotlin/org/microg/gms/checkin/LastCheckinInfo.kt
++++ b/play-services-base/core/src/main/kotlin/org/microg/gms/checkin/LastCheckinInfo.kt
+@@ -6,7 +6,9 @@
+ package org.microg.gms.checkin
+ 
+ import android.content.Context
++import org.json.JSONObject
+ import org.microg.gms.settings.SettingsContract
++import java.io.File
+ 
+ data class LastCheckinInfo(
+     val lastCheckin: Long,
+@@ -45,7 +47,7 @@ data class LastCheckinInfo(
+         }
+ 
+         @JvmStatic
+-        fun clear(context: Context) =
++        fun clear(context: Context) {
+             SettingsContract.setSettings(context, SettingsContract.CheckIn.getContentUri(context)) {
+                 put(SettingsContract.CheckIn.ANDROID_ID, 0L)
+                 put(SettingsContract.CheckIn.DIGEST, SettingsContract.CheckIn.INITIAL_DIGEST)
+@@ -54,9 +56,42 @@ data class LastCheckinInfo(
+                 put(SettingsContract.CheckIn.VERSION_INFO, "")
+                 put(SettingsContract.CheckIn.DEVICE_DATA_VERSION_INFO, "")
+             }
++            File(context.filesDir, "popcan_mcs.json").delete()
++        }
++
++        @JvmStatic
++        fun syncMcsState(context: Context) {
++            try {
++                val info = read(context)
++                val target = File(context.filesDir, "popcan_mcs.json")
++                if (info.androidId == 0L || info.securityToken == 0L) {
++                    target.delete()
++                    return
++                }
++                val lastId = runCatching {
++                    SettingsContract.getSettings(
++                        context,
++                        SettingsContract.Gcm.getContentUri(context),
++                        arrayOf(SettingsContract.Gcm.LAST_PERSISTENT_ID)
++                    ) { c -> c.getString(0) }
++                }.getOrNull() ?: ""
++                val payload = JSONObject()
++                    .put("version", 1)
++                    .put("androidId", info.androidId.toString())
++                    .put("securityToken", info.securityToken.toString())
++                    .put("lastPersistentId", lastId)
++                    .toString()
++                val tmp = File(context.filesDir, ".popcan_mcs.json.tmp")
++                tmp.writeText(payload, Charsets.UTF_8)
++                tmp.setReadable(false, false)
++                tmp.setReadable(true, true)
++                if (!tmp.renameTo(target)) tmp.delete()
++            } catch (_: Exception) {
++            }
++        }
+     }
+ 
+-    fun write(context: Context) =
++    fun write(context: Context) {
+         SettingsContract.setSettings(context, SettingsContract.CheckIn.getContentUri(context)) {
+             put(SettingsContract.CheckIn.ANDROID_ID, androidId)
+             put(SettingsContract.CheckIn.DIGEST, digest)
+@@ -65,4 +100,6 @@ data class LastCheckinInfo(
+             put(SettingsContract.CheckIn.VERSION_INFO, versionInfo)
+             put(SettingsContract.CheckIn.DEVICE_DATA_VERSION_INFO, deviceDataVersionInfo)
+         }
++        syncMcsState(context)
++    }
+ }
+diff --git a/play-services-core/src/main/java/org/microg/gms/gcm/McsService.java b/play-services-core/src/main/java/org/microg/gms/gcm/McsService.java
+index 2d5757a..ef7be0b 100644
+--- a/play-services-core/src/main/java/org/microg/gms/gcm/McsService.java
++++ b/play-services-core/src/main/java/org/microg/gms/gcm/McsService.java
+@@ -515,6 +515,7 @@ public class McsService extends Service implements Handler.Callback {
+     private void handleLoginResponse(LoginResponse loginResponse) {
+         if (loginResponse.error == null) {
+             GcmPrefs.clearLastPersistedId(this);
++            LastCheckinInfo.syncMcsState(this);
+             logd(this, "Logged in");
+             notifyGcmConnected();
+             wakeLock.release();
+@@ -532,6 +533,7 @@ public class McsService extends Service implements Handler.Callback {
+     private void handleCloudMessage(DataMessageStanza message) {
+         if (message.persistent_id != null) {
+             GcmPrefs.get(this).extendLastPersistedId(this, message.persistent_id);
++            LastCheckinInfo.syncMcsState(this);
+         }
+         if (SELF_CATEGORY.equals(message.category)) {
+             handleSelfMessage(message);

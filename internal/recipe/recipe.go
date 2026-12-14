@@ -1,0 +1,339 @@
+package recipe
+
+import (
+	"bytes"
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+const MaxInputBytes = 4 << 20
+
+var SupportedArches = []string{"x86_64", "arm64"}
+
+type ReleaseEntry struct {
+	Version string `json:"version"`
+	Tag     string `json:"tag"`
+	Commit  string `json:"commit"`
+	Arch    string `json:"arch"`
+}
+
+type PatchFile struct {
+	Name    string
+	Content []byte
+}
+
+type gitRef struct {
+	Ref    string `json:"ref"`
+	Object struct {
+		SHA string `json:"sha"`
+	} `json:"object"`
+}
+
+func ResolveRelease(refsJSON []byte, target string, arches []string) ([]ReleaseEntry, error) {
+	if len(refsJSON) == 0 || len(refsJSON) > MaxInputBytes {
+		return nil, fmt.Errorf("refs payload length %d out of range", len(refsJSON))
+	}
+	if len(arches) == 0 {
+		arches = SupportedArches
+	}
+	for _, a := range arches {
+		if !slices.Contains(SupportedArches, a) {
+			return nil, fmt.Errorf("unsupported arch %q", a)
+		}
+	}
+
+	var refs []gitRef
+	if err := json.Unmarshal(refsJSON, &refs); err != nil {
+		return nil, fmt.Errorf("decode refs json: %w", err)
+	}
+
+	wantTag := strings.TrimSpace(target)
+	if wantTag != "" && wantTag != "latest" && !strings.HasPrefix(wantTag, "v") {
+		wantTag = "v" + wantTag
+	}
+	if wantTag != "" && wantTag != "latest" && !isSafeToken(wantTag) {
+		return nil, fmt.Errorf("unsafe release tag %q", target)
+	}
+
+	type candidate struct {
+		tag   string
+		ver   string
+		sha   string
+		parts []int
+	}
+	var best *candidate
+	for _, ref := range refs {
+		if !strings.HasPrefix(ref.Ref, "refs/tags/") {
+			continue
+		}
+		tag := strings.TrimPrefix(ref.Ref, "refs/tags/")
+		if !isSafeToken(tag) || !isHexSHA(ref.Object.SHA) {
+			continue
+		}
+		ver := strings.TrimPrefix(tag, "v")
+		if wantTag != "" && wantTag != "latest" {
+			if tag == wantTag {
+				best = &candidate{tag: tag, ver: ver, sha: ref.Object.SHA}
+				break
+			}
+			continue
+		}
+		parts, ok := parseReleaseParts(tag)
+		if !ok {
+			continue
+		}
+		if best == nil || compareParts(parts, best.parts) > 0 {
+			best = &candidate{tag: tag, ver: ver, sha: ref.Object.SHA, parts: parts}
+		}
+	}
+	if best == nil {
+		return nil, errors.New("no matching upstream release tag found")
+	}
+
+	entries := make([]ReleaseEntry, 0, len(arches))
+	for _, a := range arches {
+		entries = append(entries, ReleaseEntry{
+			Version: best.ver,
+			Tag:     best.tag,
+			Commit:  best.sha,
+			Arch:    a,
+		})
+	}
+	return entries, nil
+}
+
+func parseReleaseParts(tag string) ([]int, bool) {
+	if !strings.HasPrefix(tag, "v0.3.") {
+		return nil, false
+	}
+	raw := strings.Split(strings.TrimPrefix(tag, "v"), ".")
+	if len(raw) != 3 && len(raw) != 4 {
+		return nil, false
+	}
+	if len(raw[len(raw)-1]) != 6 {
+		return nil, false
+	}
+	parts := make([]int, len(raw))
+	for i, p := range raw {
+		if p == "" {
+			return nil, false
+		}
+		v, err := strconv.Atoi(p)
+		if err != nil || v < 0 {
+			return nil, false
+		}
+		parts[i] = v
+	}
+	return parts, true
+}
+
+func compareParts(a, b []int) int {
+	for i := range min(len(a), len(b)) {
+		if c := cmp.Compare(a[i], b[i]); c != 0 {
+			return c
+		}
+	}
+	return cmp.Compare(len(a), len(b))
+}
+
+func isSafeToken(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		ok := (c >= '0' && c <= '9') ||
+			(c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			c == '.' || c == '_' || c == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func isHexSHA(s string) bool {
+	if len(s) != 40 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
+			return false
+		}
+	}
+	return true
+}
+
+func ValidateBuildScript(src []byte) error {
+	if len(src) == 0 || len(src) > MaxInputBytes {
+		return fmt.Errorf("build script size %d out of range", len(src))
+	}
+	text := string(src)
+	required := []string{
+		"x86_64) abi=x86_64",
+		"arm64) abi=arm64-v8a",
+		"./gradlew",
+		`-PpopcanAbi="$abi"`,
+		":play-services-core:assembleVtmDefaultRelease",
+		":vending-app:assembleDefaultRelease",
+	}
+	for _, needle := range required {
+		if !strings.Contains(text, needle) {
+			return fmt.Errorf("build.sh missing %q", needle)
+		}
+	}
+	return nil
+}
+
+func ValidatePackageScript(src []byte) error {
+	if len(src) == 0 || len(src) > MaxInputBytes {
+		return fmt.Errorf("package script size %d out of range", len(src))
+	}
+	text := string(src)
+	required := []string{
+		"gms-$version-$arch.apk",
+		"vending-$version-$arch.apk",
+		"metadata-$arch.json",
+		"SHA256SUMS-$arch.txt",
+		"zipalign",
+		"apksigner",
+		"zipfile.ZIP_STORED",
+	}
+	for _, needle := range required {
+		if !strings.Contains(text, needle) {
+			return fmt.Errorf("package.sh missing %q", needle)
+		}
+	}
+	return nil
+}
+
+func ValidatePatchSet(patches []PatchFile) ([]string, error) {
+	if len(patches) < 4 {
+		return nil, fmt.Errorf("expected at least 4 patches, got %d", len(patches))
+	}
+
+	var allTouched []string
+	seenFiles := make(map[string]struct{})
+	seenNames := make(map[string]struct{})
+
+	for _, pf := range patches {
+		if pf.Name == "" || strings.Contains(pf.Name, "/") || strings.Contains(pf.Name, `\`) {
+			return nil, fmt.Errorf("invalid patch name %q", pf.Name)
+		}
+		if _, dup := seenNames[pf.Name]; dup {
+			return nil, fmt.Errorf("duplicate patch %q", pf.Name)
+		}
+		seenNames[pf.Name] = struct{}{}
+		if len(pf.Content) == 0 || len(pf.Content) > MaxInputBytes {
+			return nil, fmt.Errorf("patch %q size %d out of range", pf.Name, len(pf.Content))
+		}
+		if bytes.IndexByte(pf.Content, 0) >= 0 {
+			return nil, fmt.Errorf("patch %q contains NUL byte", pf.Name)
+		}
+		touched, err := parseDiffPaths(pf.Content)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", pf.Name, err)
+		}
+		for _, p := range touched {
+			if _, ok := seenFiles[p]; !ok {
+				seenFiles[p] = struct{}{}
+				allTouched = append(allTouched, p)
+			}
+		}
+	}
+
+	requiredPatches := map[string][]string{
+		"01-headless-defaults.patch": {
+			"+            CheckIn.ENABLED -> getSettingsBoolean(key, true)",
+			"+            Gcm.ENABLE_GCM -> getSettingsBoolean(key, true)",
+			"+            Gcm.FULL_LOG -> getSettingsBoolean(key, false)",
+			"+            SafetyNet.ENABLED -> getSettingsBoolean(key, true)",
+			"+            DroidGuard.ENABLED -> getSettingsBoolean(key, true)",
+			"+            Location.CELL_LEARNING -> getSettingsBoolean(key, false)",
+		},
+		"02-popcan-push-policy-and-jitter.patch": {
+			"popcan_gcm_mode",
+			"popcan:APA91b",
+			"nextRegisterDelayMs",
+			`if ("off".equals(gcmMode))`,
+			`if ("synthetic".equals(gcmMode)`,
+		},
+		"03-mcs-standby-handoff.patch": {
+			"popcan_mcs.json",
+			".popcan_mcs.json.tmp",
+			"syncMcsState",
+			"handleLoginResponse",
+			"handleCloudMessage",
+		},
+		"04-build-diet-and-abi.patch": {
+			`hasModule("nearby", false)`,
+			`project.findProperty("popcanAbi")`,
+			"useLegacyPackaging false",
+			`android:enabled="false"`,
+		},
+	}
+
+	byName := make(map[string]string, len(patches))
+	for _, pf := range patches {
+		byName[pf.Name] = string(pf.Content)
+	}
+	for name, invariants := range requiredPatches {
+		body, ok := byName[name]
+		if !ok {
+			return nil, fmt.Errorf("missing required patch %s", name)
+		}
+		for _, needle := range invariants {
+			if !strings.Contains(body, needle) {
+				return nil, fmt.Errorf("%s missing invariant %q", name, needle)
+			}
+		}
+	}
+
+	slices.Sort(allTouched)
+	return allTouched, nil
+}
+
+func parseDiffPaths(diff []byte) ([]string, error) {
+	lines := strings.Split(string(diff), "\n")
+	var paths []string
+	for _, line := range lines {
+		if !strings.HasPrefix(line, "diff --git ") {
+			continue
+		}
+		rest := strings.TrimPrefix(line, "diff --git ")
+		parts := strings.SplitN(rest, " ", 2)
+		if len(parts) != 2 {
+			return nil, fmt.Errorf("malformed diff header %q", line)
+		}
+		aPath, okA := strings.CutPrefix(parts[0], "a/")
+		bPath, okB := strings.CutPrefix(parts[1], "b/")
+		if !okA || !okB || aPath != bPath || !isSafeRelPath(aPath) {
+			return nil, fmt.Errorf("unsafe diff path in %q", line)
+		}
+		paths = append(paths, aPath)
+	}
+	if len(paths) == 0 {
+		return nil, errors.New("patch contains no diff headers")
+	}
+	return paths, nil
+}
+
+func isSafeRelPath(p string) bool {
+	if p == "" || strings.HasPrefix(p, "/") || strings.Contains(p, `\`) {
+		return false
+	}
+	for seg := range strings.SplitSeq(p, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}

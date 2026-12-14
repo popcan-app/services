@@ -1,0 +1,10 @@
+Popcan Services Build Recipes
+Copyright 2026 Jonas Danila
+
+Licensed under the Apache License, Version 2.0.
+
+This repository packages recipes and patches for third-party software under
+the Apache License, Version 2.0:
+
+- microG GmsCore and companion store frontend, from microG Project Team
+  (https://github.com/microg/GmsCore), Apache-2.0 License

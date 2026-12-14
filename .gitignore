@@ -1,0 +1,11 @@
+go.work
+go.work.sum
+bin/
+dist/
+gmscore/
+notes.md
+.env
+.env.*
+AGENTS.local.md
+CLAUDE.local.md
+.DS_Store
