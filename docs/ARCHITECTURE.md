@@ -6,7 +6,7 @@
    - `scripts/resolve.sh` queries GitHub `microg/GmsCore` tags matching `v0.3.<minor>.<build>` and emits the build matrix for `x86_64` and `arm64`.
    - `scripts/fetch.sh` shallow-clones upstream at the pinned tag with submodules, commits no permanent fork history, and applies `patches/01-*.patch` through `patches/04-*.patch`.
    - `scripts/build.sh` invokes Gradle for `:play-services-core:assembleVtmDefaultRelease` and `:vending-app:assembleDefaultRelease` with `-PpopcanAbi=<abi>`.
-   - `scripts/package.sh` verifies ABI libraries are uncompressed (`ZIP_STORED`), checks package names, aligns/signs when signing secrets are set, and writes `SHA256SUMS-<arch>.txt`.
+   - `scripts/package.sh` verifies ABI libraries are uncompressed (`ZIP_STORED`), checks package names, aligns and signs (it refuses to run without the signing secrets; the workflow skips the build with a warning then), and writes `SHA256SUMS-<arch>.txt`.
 
 2. **Go Verification Tooling (`internal/recipe`, `cmd/servicesctl`)**
    - `internal/recipe` is pure (`MOD-3`): it validates untrusted GitHub refs JSON, `build.sh` options, and unified diff headers/hunks under strict caps (`MaxMetadataBytes`, `MaxScriptBytes`, `MaxPatchBytes`).

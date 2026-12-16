@@ -37,6 +37,9 @@ if [[ -n ${POPCAN_SIGNING_KEY_PK8_B64:-} && -n ${POPCAN_SIGNING_CERT_PEM_B64:-} 
     mv "$f.aligned" "$f"
     "$apksigner" sign --v2-signing-enabled true --v3-signing-enabled true --key "$sigdir/key.pk8" --cert "$sigdir/cert.pem" "$f"
   done
+else
+  echo "POPCAN_SIGNING_KEY_PK8_B64 and POPCAN_SIGNING_CERT_PEM_B64 must be set: unsigned packages are never released" >&2
+  exit 1
 fi
 
 for f in "$dest/gms-$version-$arch.apk" "$dest/vending-$version-$arch.apk"; do

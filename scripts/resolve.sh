@@ -4,7 +4,9 @@ set -euo pipefail
 target=${1:-latest}
 arches=${2:-x86_64,arm64}
 
-refs=$(curl -fsSL "https://api.github.com/repos/microg/GmsCore/git/matching-refs/tags/v0.3.")
+auth=()
+[[ -z ${GH_TOKEN:-} ]] || auth=(-H "Authorization: Bearer $GH_TOKEN")
+refs=$(curl --retry 5 --retry-all-errors -fsSL ${auth[@]+"${auth[@]}"} "https://api.github.com/repos/microg/GmsCore/git/matching-refs/tags/v0.3.")
 
 if [[ $target == latest ]]; then
   row=$(jq -c '

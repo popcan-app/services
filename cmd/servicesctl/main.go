@@ -208,11 +208,18 @@ func verifyUpstream(ctx context.Context, dir, target string, out io.Writer) erro
 	return err
 }
 
+func authorize(req *http.Request, token string) {
+	if token != "" && req.URL.Scheme == "https" && req.URL.Host == "api.github.com" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+}
+
 func fetchBounded(ctx context.Context, url string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
+	authorize(req, os.Getenv("GH_TOKEN"))
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {

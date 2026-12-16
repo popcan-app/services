@@ -34,7 +34,20 @@ jobs:
     outputs:
       matrix: ${{ steps.resolve.outputs.matrix }}
       expected_apks: ${{ steps.resolve.outputs.expected_apks }}
+      signing: ${{ steps.signing.outputs.ready }}
     steps:
+      - name: Check the signing key
+        id: signing
+        env:
+          KEY: ${{ secrets.POPCAN_SIGNING_KEY_PK8_B64 }}
+          CERT: ${{ secrets.POPCAN_SIGNING_CERT_PEM_B64 }}
+        run: |
+          if [[ -n $KEY && -n $CERT ]]; then
+            echo "ready=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "::warning::POPCAN_SIGNING_KEY_PK8_B64 and POPCAN_SIGNING_CERT_PEM_B64 are not set, so nothing is built or released"
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -42,6 +55,8 @@ jobs:
 
       - name: Resolve upstream release
         id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           rows=$(recipe/scripts/resolve.sh "${{ inputs.version || 'latest' }}" "${{ inputs.arches || 'x86_64,arm64' }}")
           echo "matrix={\"include\":$rows}" >>"$GITHUB_OUTPUT"
@@ -50,6 +65,7 @@ jobs:
 
   build:
     needs: resolve
+    if: needs.resolve.outputs.signing == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:

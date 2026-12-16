@@ -67,6 +67,8 @@ jobs:
           restore-keys: deps-${{ runner.os }}-
       - run: mise exec -- make check
       - if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: mise exec -- make network
 
   cla:
