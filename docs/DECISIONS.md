@@ -11,3 +11,7 @@ Rather than merging a multi-tenant rewrite across `microG`'s ContentProviders an
 ## 3. Repository layout mirroring `popcan-app/browser` (2026-12-14)
 
 Uses `Apache-2.0` licensing matching upstream `microG`, `cmd/servicesctl` + `internal/recipe` (`SEC-2` bounded validators and fuzz targets), and pinned GitHub Actions workflows with build provenance and keyless `cosign` signing.
+
+## 4. A signing key of its own (2026-12-17)
+
+The packages are signed with a key that exists only for this repository (certificate SHA-256 `f0e672af4dda73004c2493a2e5b45642935fad005731cf491049abf542e62910`), not with the key of `popcan-app/browser`, and `popcan-app/store` has a third one. Android lets packages with the same certificate update under one identity and share signature permissions, and every repository that holds a key can sign for all its packages. With one key each, a leak in one build reaches only what that repository releases. The cost is three backups and one pinned digest per repository in `device`. `scripts/package.sh` refuses an APK whose signer is not this certificate, so a swapped secret cannot release an update no phone would accept.

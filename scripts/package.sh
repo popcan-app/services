@@ -22,6 +22,7 @@ cp "$gms_apk" "$dest/gms-$version-$arch.apk"
 cp "$vending_apk" "$dest/vending-$version-$arch.apk"
 
 sdk_root=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
+cert_sha256=f0e672af4dda73004c2493a2e5b45642935fad005731cf491049abf542e62910
 apksigner=$(find "${sdk_root:-/usr/lib/android-sdk}" -name apksigner -type f 2>/dev/null | head -1 || command -v apksigner || true)
 zipalign=$(find "${sdk_root:-/usr/lib/android-sdk}" -name zipalign -type f 2>/dev/null | head -1 || command -v zipalign || true)
 aapt2=$(find "${sdk_root:-/usr/lib/android-sdk}" -name aapt2 -type f 2>/dev/null | head -1 || command -v aapt2 || true)
@@ -43,9 +44,7 @@ else
 fi
 
 for f in "$dest/gms-$version-$arch.apk" "$dest/vending-$version-$arch.apk"; do
-  if [[ -n $apksigner ]]; then
-    "$apksigner" verify --print-certs "$f" >/dev/null
-  fi
+  "$apksigner" verify --print-certs "$f" | grep -x "Signer #1 certificate SHA-256 digest: $cert_sha256" >/dev/null || { echo "$f is not signed by the Popcan Services certificate" >&2; exit 1; }
   python3 - "$f" "$abi" <<'PY'
 import sys, zipfile
 apk, abi = sys.argv[1], sys.argv[2]
