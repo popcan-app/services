@@ -1,0 +1,232 @@
+diff --git a/build.gradle b/build.gradle
+index a42ad58..ed881a5 100644
+--- a/build.gradle
++++ b/build.gradle
+@@ -3,6 +3,19 @@
+  * SPDX-License-Identifier: Apache-2.0
+  */
+ 
++import com.android.build.api.instrumentation.AsmClassVisitorFactory
++import com.android.build.api.instrumentation.ClassContext
++import com.android.build.api.instrumentation.ClassData
++import com.android.build.api.instrumentation.FramesComputationMode
++import com.android.build.api.instrumentation.InstrumentationParameters
++import com.android.build.api.instrumentation.InstrumentationScope
++import groovy.transform.CompileStatic
++import org.objectweb.asm.ClassVisitor
++import org.objectweb.asm.Label
++import org.objectweb.asm.MethodVisitor
++import org.objectweb.asm.Opcodes
++import org.objectweb.asm.Type
++
+ buildscript {
+     ext.cronetVersion = '102.5005.125'
+     ext.wearableVersion = '0.1.1'
+@@ -126,3 +139,109 @@ subprojects {
+         if (hasModule("hms", false)) maven {url 'https://developer.huawei.com/repo/'}
+     }
+ }
++
++ext.quietLog = { project ->
++    project.androidComponents.onVariants(project.androidComponents.selector().all()) { variant ->
++        variant.instrumentation.transformClassesWith(QuietLogFactory, InstrumentationScope.ALL) {}
++        variant.instrumentation.setAsmFramesComputationMode(FramesComputationMode.COPY_FRAMES)
++    }
++}
++
++@CompileStatic
++abstract class QuietLogFactory implements AsmClassVisitorFactory<InstrumentationParameters.None> {
++    @Override
++    ClassVisitor createClassVisitor(ClassContext context, ClassVisitor next) {
++        return new QuietLogClass(next, context.currentClassData.className)
++    }
++
++    @Override
++    boolean isInstrumentable(ClassData data) {
++        return data.className != 'org.microg.gms.common.QuietLog'
++    }
++}
++
++@CompileStatic
++class QuietLogClass extends ClassVisitor {
++    private final String className
++
++    QuietLogClass(ClassVisitor next, String className) {
++        super(Opcodes.ASM9, next)
++        this.className = className.substring(className.lastIndexOf('.') + 1)
++    }
++
++    @Override
++    MethodVisitor visitMethod(int access, String method, String descriptor, String signature, String[] exceptions) {
++        return new QuietLogMethod(super.visitMethod(access, method, descriptor, signature, exceptions), className + '.' + method)
++    }
++}
++
++@CompileStatic
++class QuietLogMethod extends MethodVisitor {
++    private static final String QUIET = 'org/microg/gms/common/QuietLog'
++    private static final String LOGGER = ')Ljava/util/logging/Logger;'
++    private static final Map<String, Integer> KEPT = [w: 5, e: 6, wtf: 7]
++    private static final Set<String> DROPPED = ['v', 'd', 'i', 'println'] as Set
++    private final String where
++    private int line = 0
++
++    QuietLogMethod(MethodVisitor next, String where) {
++        super(Opcodes.ASM9, next)
++        this.where = where
++    }
++
++    @Override
++    void visitLineNumber(int number, Label start) {
++        line = number
++        super.visitLineNumber(number, start)
++    }
++
++    @Override
++    void visitFieldInsn(int opcode, String owner, String field, String descriptor) {
++        boolean console = opcode == Opcodes.GETSTATIC && owner == 'java/lang/System' && (field == 'out' || field == 'err')
++        super.visitFieldInsn(opcode, console ? QUIET : owner, console ? 'NOWHERE' : field, descriptor)
++    }
++
++    @Override
++    void visitMethodInsn(int opcode, String owner, String method, String descriptor, boolean isInterface) {
++        boolean log = owner == 'android/util/Log' && opcode == Opcodes.INVOKESTATIC
++        if (log && DROPPED.contains(method)) {
++            drop(Type.getArgumentTypes(descriptor).length)
++            super.visitInsn(Opcodes.ICONST_0)
++        } else if (log && KEPT.containsKey(method)) {
++            int arguments = Type.getArgumentTypes(descriptor).length
++            if (descriptor.endsWith('Ljava/lang/Throwable;)I')) {
++                for (int i = 1; i < arguments; i++) {
++                    super.visitInsn(Opcodes.SWAP)
++                    super.visitInsn(Opcodes.POP)
++                }
++            } else {
++                drop(arguments)
++                super.visitInsn(Opcodes.ACONST_NULL)
++            }
++            report(KEPT[method])
++        } else if (opcode == Opcodes.INVOKEVIRTUAL && method == 'printStackTrace' && descriptor == '()V') {
++            report(5)
++            super.visitInsn(Opcodes.POP)
++        } else if (owner == 'java/util/logging/Logger' && (method == 'getLogger' || method == 'getAnonymousLogger')) {
++            drop(Type.getArgumentTypes(descriptor).length)
++            super.visitMethodInsn(opcode, QUIET, 'logger', '(' + LOGGER, false)
++        } else {
++            super.visitMethodInsn(opcode, owner, method, descriptor, isInterface)
++        }
++    }
++
++    @Override
++    void visitMaxs(int maxStack, int maxLocals) {
++        super.visitMaxs(maxStack + 2, maxLocals)
++    }
++
++    private void drop(int arguments) {
++        for (int i = 0; i < arguments; i++) super.visitInsn(Opcodes.POP)
++    }
++
++    private void report(int priority) {
++        super.visitIntInsn(Opcodes.BIPUSH, priority)
++        super.visitLdcInsn(where + ':' + line)
++        super.visitMethodInsn(Opcodes.INVOKESTATIC, QUIET, 'log', '(Ljava/lang/Throwable;ILjava/lang/String;)I', false)
++    }
++}
+diff --git a/play-services-base/core/src/main/java/org/microg/gms/common/QuietLog.java b/play-services-base/core/src/main/java/org/microg/gms/common/QuietLog.java
+new file mode 100644
+index 0000000..c55092a
+--- /dev/null
++++ b/play-services-base/core/src/main/java/org/microg/gms/common/QuietLog.java
+@@ -0,0 +1,53 @@
++/*
++ * SPDX-FileCopyrightText: 2026 Jonas Danila
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package org.microg.gms.common;
++
++import android.util.Log;
++
++import java.io.ByteArrayOutputStream;
++import java.io.PrintStream;
++import java.util.logging.Level;
++import java.util.logging.Logger;
++
++public final class QuietLog {
++    private static final int MAX_CAUSES = 4;
++    private static final int MAX_FRAMES = 12;
++
++    public static final PrintStream NOWHERE = new PrintStream(new ByteArrayOutputStream() {
++        @Override
++        public synchronized void write(int b) {
++        }
++
++        @Override
++        public synchronized void write(byte[] b, int off, int len) {
++        }
++    });
++
++    private QuietLog() {
++    }
++
++    public static int log(Throwable error, int priority, String where) {
++        return Log.println(priority, "microG", error == null ? where : where + describe(error));
++    }
++
++    public static Logger logger() {
++        Logger logger = Logger.getAnonymousLogger();
++        logger.setLevel(Level.OFF);
++        return logger;
++    }
++
++    static String describe(Throwable error) {
++        StringBuilder text = new StringBuilder();
++        for (int cause = 0; error != null && cause < MAX_CAUSES; cause++, error = error.getCause()) {
++            text.append(cause == 0 ? ": " : "\ncaused by ").append(error.getClass().getName());
++            StackTraceElement[] frames = error.getStackTrace();
++            for (int i = 0; i < frames.length && i < MAX_FRAMES; i++) {
++                text.append("\n\tat ").append(frames[i]);
++            }
++        }
++        return text.toString();
++    }
++}
+diff --git a/play-services-core/build.gradle b/play-services-core/build.gradle
+index 2ab7be0..c1a1d80 100644
+--- a/play-services-core/build.gradle
++++ b/play-services-core/build.gradle
+@@ -14,6 +14,8 @@ configurations {
+     defaultRuntimeOnly
+ }
+ 
++rootProject.ext.quietLog(project)
++
+ dependencies {
+     implementation "com.squareup.wire:wire-runtime:$wireVersion"
+     implementation "de.hdodenhof:circleimageview:1.3.0"
+diff --git a/vending-app/build.gradle b/vending-app/build.gradle
+index bb62c6f..97bf780 100644
+--- a/vending-app/build.gradle
++++ b/vending-app/build.gradle
+@@ -103,6 +103,8 @@ android {
+     }
+ }
+ 
++rootProject.ext.quietLog(project)
++
+ dependencies {
+     implementation project(':fake-signature')
+     implementation project(':play-services-auth')
+diff --git a/vending-app/proguard-rules.pro b/vending-app/proguard-rules.pro
+index 2f69c87..66d2677 100644
+--- a/vending-app/proguard-rules.pro
++++ b/vending-app/proguard-rules.pro
+@@ -6,4 +6,6 @@
+ -dontwarn org.conscrypt.**
+ -dontwarn org.bouncycastle.**
+ -dontwarn org.openjsse.**
+--dontwarn org.slf4j.impl.StaticLoggerBinder
+\ No newline at end of file
++-dontwarn org.slf4j.impl.StaticLoggerBinder
++
++-keep class org.microg.gms.common.QuietLog { *; }

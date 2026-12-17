@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/popcan-app/services/internal/dexlog"
 	"github.com/popcan-app/services/internal/recipe"
 )
 
@@ -29,7 +31,7 @@ func main() {
 
 func run(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: servicesctl <check-recipe|verify-upstream|resolve> [args]")
+		return errors.New("usage: servicesctl <check-recipe|check-apk|verify-upstream|resolve> [args]")
 	}
 	switch args[0] {
 	case "check-recipe":
@@ -38,6 +40,16 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			dir = args[1]
 		}
 		return checkRecipe(dir, out)
+	case "check-apk":
+		if len(args) < 2 {
+			return errors.New("usage: servicesctl check-apk <apk> [apk]")
+		}
+		for _, apk := range args[1:] {
+			if err := checkAPK(apk, out); err != nil {
+				return fmt.Errorf("%s: %w", filepath.Base(apk), err)
+			}
+		}
+		return nil
 	case "verify-upstream":
 		fs := flag.NewFlagSet("verify-upstream", flag.ContinueOnError)
 		tag := fs.String("tag", "latest", "upstream tag")
@@ -58,14 +70,14 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		if len(args) > 2 {
 			arches = args[2]
 		}
-		return resolveCLI(ctx, target, arches, out)
+		return resolveCLI(ctx, ".", target, arches, out)
 	default:
 		return fmt.Errorf("unknown subcommand %q", args[0])
 	}
 }
 
 func checkRecipe(dir string, out io.Writer) error {
-	for _, script := range []string{"resolve.sh", "fetch.sh", "apply-patches.sh", "build.sh", "package.sh", "notes.sh"} {
+	for _, script := range []string{"resolve.sh", "fetch.sh", "apply-patches.sh", "build.sh", "package.sh", "notes.sh", "check-revision.sh"} {
 		info, err := os.Stat(filepath.Join(dir, "scripts", script))
 		if err != nil {
 			return fmt.Errorf("script %s: %w", script, err)
@@ -91,6 +103,14 @@ func checkRecipe(dir string, out io.Writer) error {
 		return err
 	}
 
+	revisionsSrc, err := os.ReadFile(filepath.Join(dir, "revisions.toml"))
+	if err != nil {
+		return err
+	}
+	if _, err := recipe.ParseRevisions(revisionsSrc); err != nil {
+		return err
+	}
+
 	patches, err := loadPatches(dir)
 	if err != nil {
 		return err
@@ -101,6 +121,55 @@ func checkRecipe(dir string, out io.Writer) error {
 	}
 	_, err = fmt.Fprintf(out, "ok: %d patches valid (%d upstream files)\n", len(patches), len(touched))
 	return err
+}
+
+func checkAPK(path string, out io.Writer) error {
+	apk, err := zip.OpenReader(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = apk.Close() }()
+	files, funnel := 0, false
+	var findings []string
+	for _, entry := range apk.File {
+		if !strings.HasPrefix(entry.Name, "classes") || !strings.HasSuffix(entry.Name, ".dex") {
+			continue
+		}
+		files++
+		raw, err := readEntry(entry)
+		if err != nil {
+			return fmt.Errorf("%s: %w", entry.Name, err)
+		}
+		report, err := dexlog.Scan(raw)
+		if err != nil {
+			return fmt.Errorf("%s: %w", entry.Name, err)
+		}
+		funnel = funnel || report.Funnel
+		findings = append(findings, report.Findings...)
+	}
+	if files == 0 {
+		return errors.New("no dex files")
+	}
+	if len(findings) > 0 {
+		return fmt.Errorf("%d calls can write content to the log:\n  %s", len(findings), strings.Join(findings, "\n  "))
+	}
+	if !funnel {
+		return errors.New("the log funnel QuietLog is missing")
+	}
+	_, err = fmt.Fprintf(out, "ok: %s writes no content to the log (%d dex files)\n", filepath.Base(path), files)
+	return err
+}
+
+func readEntry(entry *zip.File) ([]byte, error) {
+	if entry.UncompressedSize64 > dexlog.MaxDexBytes {
+		return nil, errors.New("too large")
+	}
+	r, err := entry.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = r.Close() }()
+	return io.ReadAll(io.LimitReader(r, dexlog.MaxDexBytes))
 }
 
 func loadPatches(dir string) ([]recipe.PatchFile, error) {
@@ -123,7 +192,7 @@ func loadPatches(dir string) ([]recipe.PatchFile, error) {
 	return patches, nil
 }
 
-func resolveCLI(ctx context.Context, target, archesRaw string, out io.Writer) error {
+func resolveCLI(ctx context.Context, dir, target, archesRaw string, out io.Writer) error {
 	raw, err := fetchBounded(ctx, refsEndpoint)
 	if err != nil {
 		return err
@@ -132,6 +201,17 @@ func resolveCLI(ctx context.Context, target, archesRaw string, out io.Writer) er
 	entries, err := recipe.ResolveRelease(raw, target, arches)
 	if err != nil {
 		return err
+	}
+	revisionsSrc, err := os.ReadFile(filepath.Join(dir, "revisions.toml"))
+	if err != nil {
+		return err
+	}
+	revisions, err := recipe.ParseRevisions(revisionsSrc)
+	if err != nil {
+		return err
+	}
+	for i := range entries {
+		entries[i] = entries[i].Revised(revisions)
 	}
 	return json.NewEncoder(out).Encode(entries)
 }

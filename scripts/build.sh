@@ -2,6 +2,7 @@
 set -euo pipefail
 
 arch=${1:?arch}
+revision=${2:?revision}
 root=${GMSCORE_ROOT:-$PWD/gmscore}
 
 case $arch in
@@ -13,7 +14,7 @@ esac
 export GRADLE_MICROG_VERSION_WITHOUT_GIT=${GRADLE_MICROG_VERSION_WITHOUT_GIT:-0}
 (
   cd "$root"
-  ./gradlew --no-daemon -PpopcanAbi="$abi" \
+  ./gradlew --no-daemon -PpopcanAbi="$abi" -PpopcanRevision="$revision" \
     :play-services-core:assembleVtmDefaultRelease \
     :vending-app:assembleDefaultRelease
 )

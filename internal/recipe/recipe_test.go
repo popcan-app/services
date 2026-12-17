@@ -98,6 +98,66 @@ func TestValidateScriptsAndPatchesErrors(t *testing.T) {
 	}
 }
 
+func TestParseRevisions(t *testing.T) {
+	got, err := ParseRevisions([]byte("[revisions]\n\"0.3.18.252432\" = 2\n\"0.3.19.254431\" = 19\n"))
+	if err != nil || len(got) != 2 || got["0.3.18.252432"] != 2 || got["0.3.19.254431"] != 19 {
+		t.Fatalf("%v, %v", got, err)
+	}
+	for _, src := range []string{
+		"",
+		"\"0.3.18.252432\" = 2\n",
+		"[revisions]\n\"0.3.18.252432\" = 1\n",
+		"[revisions]\n\"0.3.18.252432\" = 20\n",
+		"[revisions]\n\"0.3.18.252432\" = 02\n",
+		"[revisions]\n\"0.3.18.252432\" = +2\n",
+		"[revisions]\n\"0.3.18.252432\"=2\n",
+		"[revisions]\n\"v0.3.18.252432\" = 2\n",
+		"[revisions]\n0.3.18.252432 = 2\n",
+		"[revisions]\n\"0.3.18.252432\" = 2\n\"0.3.18.252432\" = 3\n",
+		"[revisions]\n\"0.3.18.252432\" = 2\r\n",
+	} {
+		if got, err := ParseRevisions([]byte(src)); err == nil {
+			t.Errorf("%q was accepted as %v", src, got)
+		}
+	}
+}
+
+func TestRevised(t *testing.T) {
+	entry := ReleaseEntry{Version: "0.3.18.252432", Tag: "v0.3.18.252432"}
+	if got := entry.Revised(nil); got.Version != "0.3.18.252432" || got.Revision != 1 {
+		t.Errorf("first revision: %+v", got)
+	}
+	if got := entry.Revised(map[string]int{"0.3.18.252432": 2}); got.Version != "0.3.18.252432-r2" || got.Revision != 2 || got.Tag != "v0.3.18.252432" {
+		t.Errorf("second revision: %+v", got)
+	}
+}
+
+func TestParseDiffPathsTellsNewFiles(t *testing.T) {
+	touched, created, err := parseDiffPaths([]byte("diff --git a/old.txt b/old.txt\nindex 1..2 100644\ndiff --git a/new.txt b/new.txt\nnew file mode 100644\n"))
+	if err != nil || len(touched) != 1 || touched[0] != "old.txt" || len(created) != 1 || created[0] != "new.txt" {
+		t.Fatalf("%v, %v, %v", touched, created, err)
+	}
+	if _, _, err := parseDiffPaths([]byte("diff --git a/../new.txt b/../new.txt\nnew file mode 100644\n")); err == nil {
+		t.Fatal("a new file outside the tree was accepted")
+	}
+}
+
+func FuzzParseRevisions(f *testing.F) {
+	f.Add([]byte("[revisions]\n\"0.3.18.252432\" = 2\n"))
+	f.Add([]byte("[revisions]\n\"\" = \n"))
+	f.Fuzz(func(t *testing.T, src []byte) {
+		revisions, err := ParseRevisions(src)
+		if err != nil {
+			return
+		}
+		for version, revision := range revisions {
+			if _, ok := parseReleaseParts("v" + version); !ok || revision < 2 || revision > MaxRevision {
+				t.Fatalf("%q = %d", version, revision)
+			}
+		}
+	})
+}
+
 func FuzzResolveRelease(f *testing.F) {
 	f.Add([]byte(`[{"ref":"refs/tags/v0.3.18.252432","object":{"sha":"f686900c68aa84d1605b52304f6615f3593c6f50"}}]`), "latest", "x86_64")
 	f.Add([]byte(`[]`), "../bad", "arm64")
@@ -116,6 +176,6 @@ func FuzzValidatePatchSet(f *testing.F) {
 	f.Add([]byte("diff --git a/foo.txt b/foo.txt\n@@ -1 +1 @@\n-a\n+b\n"))
 	f.Add([]byte("diff --git a/../escape b/../escape\n"))
 	f.Fuzz(func(t *testing.T, raw []byte) {
-		_, _ = parseDiffPaths(raw)
+		_, _, _ = parseDiffPaths(raw)
 	})
 }

@@ -87,6 +87,9 @@ for pkg, fname in specs:
         "sha256": digest,
     })
 
+if packages[0]["versionName"] != version or not all(p["versionCode"] for p in packages):
+    sys.exit(f"package: built {packages[0]['versionName']} ({packages[0]['versionCode']}), expected {version}")
+
 with open(os.path.join(dest, f"metadata-{arch}.json"), "w", encoding="utf-8") as f:
     json.dump({"version": version, "arch": arch, "packages": packages}, f, indent=2)
     f.write("\n")

@@ -16,10 +16,47 @@ const MaxInputBytes = 4 << 20
 var SupportedArches = []string{"x86_64", "arm64"}
 
 type ReleaseEntry struct {
-	Version string `json:"version"`
-	Tag     string `json:"tag"`
-	Commit  string `json:"commit"`
-	Arch    string `json:"arch"`
+	Version  string `json:"version"`
+	Revision int    `json:"revision"`
+	Tag      string `json:"tag"`
+	Commit   string `json:"commit"`
+	Arch     string `json:"arch"`
+}
+
+const MaxRevision = 19
+
+func (e ReleaseEntry) Revised(revisions map[string]int) ReleaseEntry {
+	e.Revision = max(revisions[e.Version], 1)
+	if e.Revision > 1 {
+		e.Version += "-r" + strconv.Itoa(e.Revision)
+	}
+	return e
+}
+
+func ParseRevisions(src []byte) (map[string]int, error) {
+	if len(src) > MaxInputBytes {
+		return nil, fmt.Errorf("revisions size %d out of range", len(src))
+	}
+	lines := strings.Split(strings.TrimSuffix(string(src), "\n"), "\n")
+	if lines[0] != "[revisions]" {
+		return nil, errors.New("revisions.toml must start with [revisions]")
+	}
+	revisions := make(map[string]int)
+	for i, line := range lines[1:] {
+		key, value, _ := strings.Cut(line, " = ")
+		version, opened := strings.CutPrefix(key, `"`)
+		version, closed := strings.CutSuffix(version, `"`)
+		revision, err := strconv.Atoi(value)
+		_, known := parseReleaseParts("v" + version)
+		if !opened || !closed || !known || err != nil || strconv.Itoa(revision) != value || revision < 2 || revision > MaxRevision {
+			return nil, fmt.Errorf(`revisions.toml line %d: expected "<upstream version>" = <2 to %d>`, i+2, MaxRevision)
+		}
+		if _, dup := revisions[version]; dup {
+			return nil, fmt.Errorf("revisions.toml line %d: %s appears twice", i+2, version)
+		}
+		revisions[version] = revision
+	}
+	return revisions, nil
 }
 
 type PatchFile struct {
@@ -98,10 +135,11 @@ func ResolveRelease(refsJSON []byte, target string, arches []string) ([]ReleaseE
 	entries := make([]ReleaseEntry, 0, len(arches))
 	for _, a := range arches {
 		entries = append(entries, ReleaseEntry{
-			Version: best.ver,
-			Tag:     best.tag,
-			Commit:  best.sha,
-			Arch:    a,
+			Version:  best.ver,
+			Revision: 1,
+			Tag:      best.tag,
+			Commit:   best.sha,
+			Arch:     a,
 		})
 	}
 	return entries, nil
@@ -182,6 +220,7 @@ func ValidateBuildScript(src []byte) error {
 		"arm64) abi=arm64-v8a",
 		"./gradlew",
 		`-PpopcanAbi="$abi"`,
+		`-PpopcanRevision="$revision"`,
 		":play-services-core:assembleVtmDefaultRelease",
 		":vending-app:assembleDefaultRelease",
 	}
@@ -217,10 +256,6 @@ func ValidatePackageScript(src []byte) error {
 }
 
 func ValidatePatchSet(patches []PatchFile) ([]string, error) {
-	if len(patches) < 4 {
-		return nil, fmt.Errorf("expected at least 4 patches, got %d", len(patches))
-	}
-
 	var allTouched []string
 	seenFiles := make(map[string]struct{})
 	seenNames := make(map[string]struct{})
@@ -239,9 +274,12 @@ func ValidatePatchSet(patches []PatchFile) ([]string, error) {
 		if bytes.IndexByte(pf.Content, 0) >= 0 {
 			return nil, fmt.Errorf("patch %q contains NUL byte", pf.Name)
 		}
-		touched, err := parseDiffPaths(pf.Content)
+		touched, created, err := parseDiffPaths(pf.Content)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", pf.Name, err)
+		}
+		for _, p := range created {
+			seenFiles[p] = struct{}{}
 		}
 		for _, p := range touched {
 			if _, ok := seenFiles[p]; !ok {
@@ -280,6 +318,24 @@ func ValidatePatchSet(patches []PatchFile) ([]string, error) {
 			"useLegacyPackaging false",
 			`android:enabled="false"`,
 		},
+		"05-gcm-mode-off.patch": {
+			"+            if (PopcanGcmMode.isOff(context)) return;",
+			"+        if (PopcanGcmMode.isOff(context)) return false",
+			"+        if (PopcanGcmMode.isOff(this)) return;",
+			"gcmEnabled && !popcanOff",
+			"PopcanGcmModeJob",
+		},
+		"06-quiet-log.patch": {
+			"InstrumentationScope.ALL",
+			"rootProject.ext.quietLog(project)",
+			"[w: 5, e: 6, wtf: 7]",
+			"['v', 'd', 'i', 'println']",
+			"-keep class org.microg.gms.common.QuietLog",
+		},
+		"07-revision.patch": {
+			"gmsVersionCode * 1000 + ourVersionMinor * 20 + popcanRevision",
+			"vendingVersionCode * 100 + ourVersionMinor * 20 + popcanRevision",
+		},
 	}
 
 	byName := make(map[string]string, len(patches))
@@ -302,29 +358,32 @@ func ValidatePatchSet(patches []PatchFile) ([]string, error) {
 	return allTouched, nil
 }
 
-func parseDiffPaths(diff []byte) ([]string, error) {
+func parseDiffPaths(diff []byte) (touched, created []string, err error) {
 	lines := strings.Split(string(diff), "\n")
-	var paths []string
-	for _, line := range lines {
+	for i, line := range lines {
 		if !strings.HasPrefix(line, "diff --git ") {
 			continue
 		}
 		rest := strings.TrimPrefix(line, "diff --git ")
 		parts := strings.SplitN(rest, " ", 2)
 		if len(parts) != 2 {
-			return nil, fmt.Errorf("malformed diff header %q", line)
+			return nil, nil, fmt.Errorf("malformed diff header %q", line)
 		}
 		aPath, okA := strings.CutPrefix(parts[0], "a/")
 		bPath, okB := strings.CutPrefix(parts[1], "b/")
 		if !okA || !okB || aPath != bPath || !isSafeRelPath(aPath) {
-			return nil, fmt.Errorf("unsafe diff path in %q", line)
+			return nil, nil, fmt.Errorf("unsafe diff path in %q", line)
 		}
-		paths = append(paths, aPath)
+		if i+1 < len(lines) && strings.HasPrefix(lines[i+1], "new file mode ") {
+			created = append(created, aPath)
+		} else {
+			touched = append(touched, aPath)
+		}
 	}
-	if len(paths) == 0 {
-		return nil, errors.New("patch contains no diff headers")
+	if len(touched)+len(created) == 0 {
+		return nil, nil, errors.New("patch contains no diff headers")
 	}
-	return paths, nil
+	return touched, created, nil
 }
 
 func isSafeRelPath(p string) bool {

@@ -32,5 +32,11 @@ tag=$(jq -r .tag <<<"$row")
 version=$(jq -r .version <<<"$row")
 sha=$(jq -r .sha <<<"$row")
 
-jq -c --arg arches "$arches" --arg tag "$tag" --arg version "$version" --arg sha "$sha" \
-  '[ ($arches | split(",") | .[] | select(. != "")) as $a | {version: $version, tag: $tag, commit: $sha, arch: $a} ]' <<<"null"
+revisions=$(cd "$(dirname "$0")/.." && pwd)/revisions.toml
+revision=$(awk -F ' = ' -v key="\"$version\"" '$1 == key { print $2 }' "$revisions")
+revision=${revision:-1}
+[[ $revision =~ ^([1-9]|1[0-9])$ ]] || { echo "resolve: the revision of $version is '$revision', not one number from 1 to 19" >&2; exit 1; }
+[[ $revision == 1 ]] || version="$version-r$revision"
+
+jq -c --arg arches "$arches" --arg tag "$tag" --arg version "$version" --arg sha "$sha" --argjson revision "$revision" \
+  '[ ($arches | split(",") | .[] | select(. != "")) as $a | {version: $version, revision: $revision, tag: $tag, commit: $sha, arch: $a} ]' <<<"null"
