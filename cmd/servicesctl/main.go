@@ -77,7 +77,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 }
 
 func checkRecipe(dir string, out io.Writer) error {
-	for _, script := range []string{"resolve.sh", "fetch.sh", "apply-patches.sh", "build.sh", "package.sh", "notes.sh", "check-revision.sh"} {
+	for _, script := range []string{"resolve.sh", "fetch.sh", "apply-patches.sh", "build.sh", "package.sh", "notes.sh", "check-revision.sh", "drop-stale-drafts.sh"} {
 		info, err := os.Stat(filepath.Join(dir, "scripts", script))
 		if err != nil {
 			return fmt.Errorf("script %s: %w", script, err)
@@ -132,14 +132,14 @@ func checkAPK(path string, out io.Writer) error {
 	files, funnel := 0, false
 	var findings []string
 	for _, entry := range apk.File {
-		if !strings.HasPrefix(entry.Name, "classes") || !strings.HasSuffix(entry.Name, ".dex") {
-			continue
-		}
-		files++
-		raw, err := readEntry(entry)
+		raw, err := readDex(entry)
 		if err != nil {
 			return fmt.Errorf("%s: %w", entry.Name, err)
 		}
+		if raw == nil {
+			continue
+		}
+		files++
 		report, err := dexlog.Scan(raw)
 		if err != nil {
 			return fmt.Errorf("%s: %w", entry.Name, err)
@@ -160,16 +160,25 @@ func checkAPK(path string, out io.Writer) error {
 	return err
 }
 
-func readEntry(entry *zip.File) ([]byte, error) {
-	if entry.UncompressedSize64 > dexlog.MaxDexBytes {
-		return nil, errors.New("too large")
-	}
+func readDex(entry *zip.File) ([]byte, error) {
 	r, err := entry.Open()
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = r.Close() }()
-	return io.ReadAll(io.LimitReader(r, dexlog.MaxDexBytes))
+	const magic = "dex\n"
+	head, err := io.ReadAll(io.LimitReader(r, int64(len(magic))))
+	if err != nil {
+		return nil, err
+	}
+	if string(head) != magic && !strings.HasSuffix(entry.Name, ".dex") {
+		return nil, nil
+	}
+	if entry.UncompressedSize64 > dexlog.MaxDexBytes {
+		return nil, errors.New("too large")
+	}
+	rest, err := io.ReadAll(io.LimitReader(r, dexlog.MaxDexBytes))
+	return append(head, rest...), err
 }
 
 func loadPatches(dir string) ([]recipe.PatchFile, error) {

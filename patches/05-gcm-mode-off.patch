@@ -1,9 +1,9 @@
 diff --git a/play-services-base/core/src/main/java/org/microg/gms/settings/PopcanGcmMode.java b/play-services-base/core/src/main/java/org/microg/gms/settings/PopcanGcmMode.java
 new file mode 100644
-index 0000000..81693d8
+index 0000000..90d5bac
 --- /dev/null
 +++ b/play-services-base/core/src/main/java/org/microg/gms/settings/PopcanGcmMode.java
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,31 @@
 +/*
 + * SPDX-FileCopyrightText: 2026 Jonas Danila
 + * SPDX-License-Identifier: Apache-2.0
@@ -14,6 +14,8 @@ index 0000000..81693d8
 +import android.content.Context;
 +import android.provider.Settings;
 +
++import java.io.IOException;
++
 +public final class PopcanGcmMode {
 +    public static final String SETTING = "popcan_gcm_mode";
 +
@@ -21,7 +23,16 @@ index 0000000..81693d8
 +    }
 +
 +    public static boolean isOff(Context context) {
-+        return "off".equals(Settings.Global.getString(context.getContentResolver(), SETTING));
++        return "off".equals(get(context));
++    }
++
++    public static void checkRegistration(Context context, boolean delete) throws IOException {
++        String mode = get(context);
++        if ("off".equals(mode) || "synthetic".equals(mode) && !delete) throw new IOException("popcan_gcm_mode is " + mode);
++    }
++
++    private static String get(Context context) {
++        return Settings.Global.getString(context.getContentResolver(), SETTING);
 +    }
 +}
 diff --git a/play-services-core/src/main/AndroidManifest.xml b/play-services-core/src/main/AndroidManifest.xml
@@ -41,6 +52,26 @@ index 14b942b..71f2533 100644
          <service
              android:name="org.microg.gms.gcm.GcmInGmsService"
              android:exported="false"
+diff --git a/play-services-core/src/main/java/org/microg/gms/checkin/CheckinManager.java b/play-services-core/src/main/java/org/microg/gms/checkin/CheckinManager.java
+index 8d4669f..95ad15b 100644
+--- a/play-services-core/src/main/java/org/microg/gms/checkin/CheckinManager.java
++++ b/play-services-core/src/main/java/org/microg/gms/checkin/CheckinManager.java
+@@ -27,6 +27,7 @@ import org.microg.gms.common.Constants;
+ import org.microg.gms.common.DeviceConfiguration;
+ import org.microg.gms.common.Utils;
+ import org.microg.gms.gservices.GServices;
++import org.microg.gms.settings.PopcanGcmMode;
+ import org.microg.gms.settings.SettingsContract;
+ 
+ import java.io.IOException;
+@@ -59,6 +60,7 @@ public class CheckinManager {
+         CheckinRequest request = CheckinClient.makeRequest(context,
+                 new DeviceConfiguration(context), Utils.getDeviceIdentifier(context),
+                 Utils.getPhoneInfo(context), info, Utils.getLocale(context), accounts);
++        if (PopcanGcmMode.isOff(context)) return null;
+         return handleResponse(context, CheckinClient.request(request));
+     }
+ 
 diff --git a/play-services-core/src/main/java/org/microg/gms/checkin/CheckinService.java b/play-services-core/src/main/java/org/microg/gms/checkin/CheckinService.java
 index 071dc05..f571b39 100644
 --- a/play-services-core/src/main/java/org/microg/gms/checkin/CheckinService.java
@@ -83,7 +114,7 @@ index 58190cd..f36fb95 100644
  
              if (CheckinPreferences.isEnabled(context) || force) {
 diff --git a/play-services-core/src/main/java/org/microg/gms/gcm/McsService.java b/play-services-core/src/main/java/org/microg/gms/gcm/McsService.java
-index ef7be0b..9ddc0b3 100644
+index ef7be0b..2034fe0 100644
 --- a/play-services-core/src/main/java/org/microg/gms/gcm/McsService.java
 +++ b/play-services-core/src/main/java/org/microg/gms/gcm/McsService.java
 @@ -62,6 +62,7 @@ import org.microg.gms.gcm.mcs.IqStanza;
@@ -114,7 +145,18 @@ index ef7be0b..9ddc0b3 100644
          synchronized (McsService.class) {
              if (rootHandler != null) {
                  if (intent == null) return START_REDELIVER_INTENT;
-@@ -478,6 +485,7 @@ public class McsService extends Service implements Handler.Callback {
+@@ -464,6 +471,10 @@ public class McsService extends Service implements Handler.Callback {
+         sslSocket = SSLContext.getDefault().getSocketFactory().createSocket(socket, SERVICE_HOST, port, true);
+         startHandshake((SSLSocket) sslSocket);
+         logd(this, "Activated SSL with " + SERVICE_HOST + ":" + port);
++        if (PopcanGcmMode.isOff(this)) {
++            closeAll();
++            return;
++        }
+         inputStream = new McsInputStream(sslSocket.getInputStream(), rootHandler);
+         outputStream = new McsOutputStream(sslSocket.getOutputStream(), rootHandler);
+         inputStream.start();
+@@ -478,6 +489,7 @@ public class McsService extends Service implements Handler.Callback {
  
      private synchronized void connect() {
          closeAll();
@@ -124,10 +166,10 @@ index ef7be0b..9ddc0b3 100644
          NetworkInfo activeNetworkInfo = cm.getActiveNetworkInfo();
 diff --git a/play-services-core/src/main/java/org/microg/gms/gcm/PopcanGcmModeJob.java b/play-services-core/src/main/java/org/microg/gms/gcm/PopcanGcmModeJob.java
 new file mode 100644
-index 0000000..31285bd
+index 0000000..39970da
 --- /dev/null
 +++ b/play-services-core/src/main/java/org/microg/gms/gcm/PopcanGcmModeJob.java
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,58 @@
 +/*
 + * SPDX-FileCopyrightText: 2026 Jonas Danila
 + * SPDX-License-Identifier: Apache-2.0
@@ -175,6 +217,7 @@ index 0000000..31285bd
 +            McsService.stop(this);
 +        } else if (GcmPrefs.get(this).isEnabled()) {
 +            McsService.resetCurrentDelay();
++            sendBroadcast(new Intent(this, org.microg.gms.checkin.TriggerReceiver.class));
 +            sendBroadcast(new Intent(TriggerReceiver.FORCE_TRY_RECONNECT, null, this, TriggerReceiver.class));
 +        }
 +        return false;
@@ -186,7 +229,7 @@ index 0000000..31285bd
 +    }
 +}
 diff --git a/play-services-core/src/main/java/org/microg/gms/gcm/PushRegisterManager.java b/play-services-core/src/main/java/org/microg/gms/gcm/PushRegisterManager.java
-index dc992df..165d142 100644
+index dc992df..1b0c8c6 100644
 --- a/play-services-core/src/main/java/org/microg/gms/gcm/PushRegisterManager.java
 +++ b/play-services-core/src/main/java/org/microg/gms/gcm/PushRegisterManager.java
 @@ -62,6 +62,14 @@ public class PushRegisterManager {
@@ -215,6 +258,15 @@ index dc992df..165d142 100644
              response = new RegisterRequest()
                      .build(context)
                      .sender(sender)
+@@ -142,7 +152,7 @@ public class PushRegisterManager {
+                 callback.onResult(bundle);
+                 return;
+             }
+-            if ("synthetic".equals(gcmMode) && (app == null || app.allowRegister) && !prefs.getConfirmNewApps()) {
++            if ("synthetic".equals(gcmMode) && (app == null ? !prefs.getConfirmNewApps() : app.allowRegister)) {
+                 String token = syntheticToken(request.app, request.sender);
+                 database.noteAppRegistered(request.app, request.appSignature != null ? request.appSignature : "", token);
+                 Bundle bundle = new Bundle();
 @@ -166,6 +176,21 @@ public class PushRegisterManager {
                  callback.onResult(bundle);
                  return;
@@ -237,6 +289,52 @@ index dc992df..165d142 100644
          }
  
          if (!request.delete) {
+diff --git a/play-services-core/src/main/java/org/microg/gms/gcm/RegisterRequest.java b/play-services-core/src/main/java/org/microg/gms/gcm/RegisterRequest.java
+index 1494281..0f0f172 100644
+--- a/play-services-core/src/main/java/org/microg/gms/gcm/RegisterRequest.java
++++ b/play-services-core/src/main/java/org/microg/gms/gcm/RegisterRequest.java
+@@ -24,6 +24,7 @@ import org.microg.gms.checkin.LastCheckinInfo;
+ import org.microg.gms.common.HttpFormClient;
+ import org.microg.gms.profile.Build;
+ import org.microg.gms.profile.ProfileManager;
++import org.microg.gms.settings.PopcanGcmMode;
+ 
+ import java.io.IOException;
+ import java.util.LinkedHashMap;
+@@ -64,6 +65,7 @@ public class RegisterRequest extends HttpFormClient.Request {
+     public Integer sdkVersion;
+     @RequestContentDynamic
+     private Map<String, String> extraParams = new LinkedHashMap<>();
++    private Context context;
+ 
+     @Override
+     public void prepare() {
+@@ -107,6 +109,7 @@ public class RegisterRequest extends HttpFormClient.Request {
+ 
+     public RegisterRequest build(Context context) {
+         ProfileManager.ensureInitialized(context);
++        this.context = context;
+         deviceName = Build.DEVICE;
+         buildVersion = Build.ID;
+         return this;
+@@ -147,10 +150,17 @@ public class RegisterRequest extends HttpFormClient.Request {
+     }
+ 
+     public RegisterResponse getResponse() throws IOException {
++        PopcanGcmMode.checkRegistration(context, delete);
+         return HttpFormClient.request(SERVICE_URL, this, RegisterResponse.class);
+     }
+ 
+     public void getResponseAsync(HttpFormClient.Callback<RegisterResponse> callback) {
++        try {
++            PopcanGcmMode.checkRegistration(context, delete);
++        } catch (IOException e) {
++            callback.onException(e);
++            return;
++        }
+         HttpFormClient.requestAsync(SERVICE_URL, this, RegisterResponse.class, callback);
+     }
+ }
 diff --git a/play-services-core/src/main/java/org/microg/gms/gcm/TriggerReceiver.java b/play-services-core/src/main/java/org/microg/gms/gcm/TriggerReceiver.java
 index def2460..8d9b762 100644
 --- a/play-services-core/src/main/java/org/microg/gms/gcm/TriggerReceiver.java
@@ -310,6 +408,19 @@ index b9aaeac..5a9abb7 100644
                  )
              }
          }
+diff --git a/play-services-core/src/main/kotlin/org/microg/gms/gcm/PushRegisterService.kt b/play-services-core/src/main/kotlin/org/microg/gms/gcm/PushRegisterService.kt
+index f3f48a9..8d5eff2 100644
+--- a/play-services-core/src/main/kotlin/org/microg/gms/gcm/PushRegisterService.kt
++++ b/play-services-core/src/main/kotlin/org/microg/gms/gcm/PushRegisterService.kt
+@@ -87,7 +87,7 @@ suspend fun completeRegisterRequest(context: Context, database: GcmDatabase, req
+         if (errorMsg == PushRegisterManager.attachRequestId(ERROR_INVALID_FID, requestId) && !request.delete) {
+             Log.d(TAG, "completeRegisterRequest register error, You need to call delete first before you can re-register")
+             request.delete = true
+-            request.response
++            runCatching { request.response }.onFailure { e -> Log.w(TAG, e) }
+             request.delete = false
+             PushRegisterManager.completeRegisterRequest(context, database, requestId, request) { result ->
+                 continuation.resume(result)
 diff --git a/play-services-core/src/main/kotlin/org/microg/gms/gcm/ServiceInfo.kt b/play-services-core/src/main/kotlin/org/microg/gms/gcm/ServiceInfo.kt
 index 5d6a039..b6198eb 100644
 --- a/play-services-core/src/main/kotlin/org/microg/gms/gcm/ServiceInfo.kt

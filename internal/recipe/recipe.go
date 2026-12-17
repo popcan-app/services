@@ -2,7 +2,6 @@ package recipe
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,7 +22,7 @@ type ReleaseEntry struct {
 	Arch     string `json:"arch"`
 }
 
-const MaxRevision = 19
+const MaxRevision = 9
 
 func (e ReleaseEntry) Revised(revisions map[string]int) ReleaseEntry {
 	e.Revision = max(revisions[e.Version], 1)
@@ -150,7 +149,7 @@ func parseReleaseParts(tag string) ([]int, bool) {
 		return nil, false
 	}
 	raw := strings.Split(strings.TrimPrefix(tag, "v"), ".")
-	if len(raw) != 3 && len(raw) != 4 {
+	if len(raw) != 4 && len(raw) != 5 {
 		return nil, false
 	}
 	if len(raw[len(raw)-1]) != 6 {
@@ -167,16 +166,14 @@ func parseReleaseParts(tag string) ([]int, bool) {
 		}
 		parts[i] = v
 	}
+	if len(parts) == 4 {
+		parts = slices.Insert(parts, 3, 0)
+	}
 	return parts, true
 }
 
 func compareParts(a, b []int) int {
-	for i := range min(len(a), len(b)) {
-		if c := cmp.Compare(a[i], b[i]); c != 0 {
-			return c
-		}
-	}
-	return cmp.Compare(len(a), len(b))
+	return slices.Compare(a, b)
 }
 
 func isSafeToken(s string) bool {
@@ -324,6 +321,8 @@ func ValidatePatchSet(patches []PatchFile) ([]string, error) {
 			"+        if (PopcanGcmMode.isOff(this)) return;",
 			"gcmEnabled && !popcanOff",
 			"PopcanGcmModeJob",
+			"+        PopcanGcmMode.checkRegistration(context, delete);",
+			"+            PopcanGcmMode.checkRegistration(context, delete);",
 		},
 		"06-quiet-log.patch": {
 			"InstrumentationScope.ALL",
@@ -333,8 +332,9 @@ func ValidatePatchSet(patches []PatchFile) ([]string, error) {
 			"-keep class org.microg.gms.common.QuietLog",
 		},
 		"07-revision.patch": {
-			"gmsVersionCode * 1000 + ourVersionMinor * 20 + popcanRevision",
-			"vendingVersionCode * 100 + ourVersionMinor * 20 + popcanRevision",
+			"popcanVersion[2] * 30 + popcanPoint * 10 + popcanRevision",
+			"gmsVersionCode * 1000 + popcanBuild",
+			"vendingVersionCode * 100 + popcanBuild",
 		},
 	}
 

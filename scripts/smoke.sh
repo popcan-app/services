@@ -40,6 +40,12 @@ prepare() {
   for f in gms vending; do cp "$work/first/$f-$first-$arch.apk" "$work/send/old/$f.apk"; done
   (cd "$root" && mise exec -- go run ./cmd/servicesctl check-apk "$work/send/new/gms.apk" "$work/send/new/vending.apk")
 
+  mkdir -p "$work/probe"
+  javac --release 17 -Xlint:-options -cp "$ANDROID_HOME/platforms/android-35/android.jar" -d "$work/probe" "$root/smoke/probe/Probe.java"
+  "$tools/d8" --release --min-api 35 --lib "$ANDROID_HOME/platforms/android-35/android.jar" --output "$work/probe" "$work"/probe/app/example/probe/*.class
+  "$tools/aapt2" link -I "$ANDROID_HOME/platforms/android-35/android.jar" --manifest "$root/smoke/probe/AndroidManifest.xml" -o "$work/send/new/probe.apk"
+  (cd "$work/probe" && zip -q "$work/send/new/probe.apk" classes.dex)
+
   openssl req -x509 -newkey rsa:3072 -nodes -days 1 -subj "/CN=throwaway.example" -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
   openssl pkcs8 -topk8 -nocrypt -outform DER -in "$work/key.pem" -out "$work/key.pk8"
   for f in "$work"/send/*/*.apk; do

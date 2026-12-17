@@ -99,15 +99,15 @@ func TestValidateScriptsAndPatchesErrors(t *testing.T) {
 }
 
 func TestParseRevisions(t *testing.T) {
-	got, err := ParseRevisions([]byte("[revisions]\n\"0.3.18.252432\" = 2\n\"0.3.19.254431\" = 19\n"))
-	if err != nil || len(got) != 2 || got["0.3.18.252432"] != 2 || got["0.3.19.254431"] != 19 {
+	got, err := ParseRevisions([]byte("[revisions]\n\"0.3.18.252432\" = 2\n\"0.3.18.1.254431\" = 9\n"))
+	if err != nil || len(got) != 2 || got["0.3.18.252432"] != 2 || got["0.3.18.1.254431"] != 9 {
 		t.Fatalf("%v, %v", got, err)
 	}
 	for _, src := range []string{
 		"",
 		"\"0.3.18.252432\" = 2\n",
 		"[revisions]\n\"0.3.18.252432\" = 1\n",
-		"[revisions]\n\"0.3.18.252432\" = 20\n",
+		"[revisions]\n\"0.3.18.252432\" = 10\n",
 		"[revisions]\n\"0.3.18.252432\" = 02\n",
 		"[revisions]\n\"0.3.18.252432\" = +2\n",
 		"[revisions]\n\"0.3.18.252432\"=2\n",

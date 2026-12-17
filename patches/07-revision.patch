@@ -1,17 +1,21 @@
 diff --git a/build.gradle b/build.gradle
-index ed881a5..5b83a2a 100644
+index ed881a5..7a77736 100644
 --- a/build.gradle
 +++ b/build.gradle
-@@ -119,6 +119,13 @@ def ourGmsVersionCode = gmsVersionCode * 1000 + ourVersionMinor * 2  + (gitCommi
+@@ -119,6 +119,17 @@ def ourGmsVersionCode = gmsVersionCode * 1000 + ourVersionMinor * 2  + (gitCommi
  def ourGmsVersionName = "$ourVersionBase.$gmsVersionCode" + (gitCommitCount > 0 && !gitDirty ? "-$gitCommitCount" : "") + (gitDirty ? "-dirty" : "") + (gitCommitCount > 0 && !gitDirty ? " ($gitCommitId)" : "")
  def ourVendingVersionCode = 80000000 + vendingVersionCode * 100 + ourVersionMinor * 2  + (gitCommitCount > 0 || gitDirty ? 1 : 0)
  def ourVendingVersionName = "$ourVersionBase.$vendingVersionCode" + (gitCommitCount > 0 && !gitDirty ? "-$gitCommitCount" : "") + (gitDirty ? "-dirty" : "") + (gitCommitCount > 0 && !gitDirty ? " ($gitCommitId)" : "")
 +def popcanRevision = Integer.parseInt(findProperty('popcanRevision') ?: '1')
-+if (popcanRevision < 1 || popcanRevision > 19) throw new GradleException("popcanRevision $popcanRevision is not in 1..19")
++def popcanVersion = ourVersionBase.tokenize('.')*.toInteger()
++def popcanPoint = popcanVersion.size() > 3 ? popcanVersion[3] : 0
++if (popcanRevision < 1 || popcanRevision > 9) throw new GradleException("popcanRevision $popcanRevision is not in 1..9")
++if (popcanVersion.size() > 4 || popcanPoint > 2) throw new GradleException("$ourVersionBase has no room in the version codes")
 +def popcanSuffix = popcanRevision == 1 ? '' : "-r$popcanRevision"
-+ourGmsVersionCode = gmsVersionCode * 1000 + ourVersionMinor * 20 + popcanRevision
++def popcanBuild = popcanVersion[2] * 30 + popcanPoint * 10 + popcanRevision
++ourGmsVersionCode = gmsVersionCode * 1000 + popcanBuild
 +ourGmsVersionName = "$ourVersionBase.$gmsVersionCode$popcanSuffix"
-+ourVendingVersionCode = 80000000 + vendingVersionCode * 100 + ourVersionMinor * 20 + popcanRevision
++ourVendingVersionCode = 80000000 + vendingVersionCode * 100 + popcanBuild
 +ourVendingVersionName = "$ourVersionBase.$vendingVersionCode$popcanSuffix"
  logger.lifecycle('Starting build for GMS version {} ({})...', ourGmsVersionName, ourGmsVersionCode)
  

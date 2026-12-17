@@ -95,6 +95,14 @@ jobs:
       POPCAN_SIGNING_KEY_PK8_B64: ${{ secrets.POPCAN_SIGNING_KEY_PK8_B64 }}
       POPCAN_SIGNING_CERT_PEM_B64: ${{ secrets.POPCAN_SIGNING_CERT_PEM_B64 }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: recipe
+          persist-credentials: false
+
+      - name: Drop a draft that another commit started
+        run: recipe/scripts/drop-stale-drafts.sh "$VERSION" "$GITHUB_SHA"
+
       - name: Skip if already released
         id: existing
         run: |
@@ -110,12 +118,6 @@ jobs:
             fi
             echo "done=true" >>"$GITHUB_OUTPUT"
           fi
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.existing.outputs.done != 'true'
-        with:
-          path: recipe
-          persist-credentials: false
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.existing.outputs.done != 'true'

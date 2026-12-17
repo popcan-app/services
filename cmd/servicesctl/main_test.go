@@ -50,8 +50,20 @@ func TestAuthorizeOnlyGitHubAPI(t *testing.T) {
 	}
 }
 
+func TestCheckAPKWithoutCode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.apk")
+	var raw bytes.Buffer
+	if err := zip.NewWriter(&raw).Close(); err != nil {
+		t.Fatal(err)
+	}
+	write(t, path, raw.String(), 0o600)
+	if err := run(t.Context(), []string{"check-apk", path}, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "no dex files") {
+		t.Fatal(err)
+	}
+}
+
 func TestCheckAPKRefusesWhatItCannotVouchFor(t *testing.T) {
-	for name, entry := range map[string]string{"no dex files": "resources.arsc", "malformed dex file": "classes2.dex"} {
+	for name, entry := range map[string]string{"malformed dex file": "classes2.dex", "assets/plugin.bin: malformed dex file": "assets/plugin.bin"} {
 		path := filepath.Join(t.TempDir(), "app.apk")
 		var raw bytes.Buffer
 		archive := zip.NewWriter(&raw)
@@ -77,6 +89,7 @@ func TestCheckAPKRefusesWhatItCannotVouchFor(t *testing.T) {
 
 const refs = `[
 	{"ref": "refs/tags/v0.3.18.252432", "object": {"sha": "f686900c68aa84d1605b52304f6615f3593c6f50"}},
+	{"ref": "refs/tags/v0.3.16.1.252432", "object": {"sha": "2222222222222222222222222222222222222222"}},
 	{"ref": "refs/tags/v0.3.17.250932", "object": {"sha": "1111111111111111111111111111111111111111"}}
 ]`
 
@@ -114,7 +127,8 @@ func TestResolveScriptAgreesWithServicesctl(t *testing.T) {
 		{"[revisions]\n", "latest", "0.3.18.252432"},
 		{"[revisions]\n\"0.3.18.252432\" = 2\n", "latest", "0.3.18.252432-r2"},
 		{"[revisions]\n\"0.3.18.252432\" = 2\n", "0.3.17.250932", "0.3.17.250932"},
-		{"[revisions]\n\"0.3.17.250932\" = 2\n\"0.3.18.252432\" = 11\n", "latest", "0.3.18.252432-r11"},
+		{"[revisions]\n\"0.3.17.250932\" = 2\n\"0.3.18.252432\" = 9\n", "latest", "0.3.18.252432-r9"},
+		{"[revisions]\n\"0.3.16.1.252432\" = 3\n", "v0.3.16.1.252432", "0.3.16.1.252432-r3"},
 	} {
 		write(t, filepath.Join(dir, "revisions.toml"), tc.revisions, 0o600)
 		out, err := script(t, dir, "scripts/resolve.sh", env, tc.target, "arm64")
@@ -138,9 +152,92 @@ func TestResolveScriptAgreesWithServicesctl(t *testing.T) {
 		}
 	}
 
-	write(t, filepath.Join(dir, "revisions.toml"), "[revisions]\n\"0.3.18.252432\" = 20\n", 0o600)
+	write(t, filepath.Join(dir, "revisions.toml"), "[revisions]\n\"0.3.18.252432\" = 10\n", 0o600)
 	if out, err := script(t, dir, "scripts/resolve.sh", env, "latest", "arm64"); err == nil {
-		t.Errorf("revision 20 was accepted: %s", out)
+		t.Errorf("revision 10 was accepted: %s", out)
+	}
+}
+
+func TestResolveScriptPrefersThePointRelease(t *testing.T) {
+	src, err := os.ReadFile("../../scripts/resolve.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const point = `[
+		{"ref": "refs/tags/v0.3.18.1.252432", "object": {"sha": "2222222222222222222222222222222222222222"}},
+		{"ref": "refs/tags/v0.3.18.252432", "object": {"sha": "f686900c68aa84d1605b52304f6615f3593c6f50"}}
+	]`
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "scripts/resolve.sh"), string(src), 0o755)
+	write(t, filepath.Join(dir, "revisions.toml"), "[revisions]\n", 0o600)
+	write(t, filepath.Join(dir, "refs.json"), point, 0o600)
+	write(t, filepath.Join(dir, "bin/curl"), "#!/bin/sh\ncat "+filepath.Join(dir, "refs.json")+"\n", 0o755)
+	out, err := script(t, dir, "scripts/resolve.sh", []string{"PATH=" + filepath.Join(dir, "bin") + ":" + os.Getenv("PATH")}, "latest", "arm64")
+	if err != nil || !strings.Contains(out, `"version":"0.3.18.1.252432"`) {
+		t.Errorf("%s, %v", out, err)
+	}
+	entries, err := recipe.ResolveRelease([]byte(point), "latest", []string{"arm64"})
+	if err != nil || entries[0].Version != "0.3.18.1.252432" {
+		t.Errorf("%+v, %v", entries, err)
+	}
+}
+
+func TestFetchPatchesAnExistingCheckoutAgain(t *testing.T) {
+	dir := t.TempDir()
+	upstream, checkout := filepath.Join(dir, "upstream"), filepath.Join(dir, "gmscore")
+	git := func(args ...string) {
+		t.Helper()
+		if err := runGit(t.Context(), upstream, append([]string{"-c", "user.name=Popcan", "-c", "user.email=noreply@popcan.app"}, args...)...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, filepath.Join(upstream, "file.txt"), "upstream\n", 0o600)
+	git("init", "-q")
+	git("add", "-A")
+	git("commit", "-qm", "upstream")
+	git("tag", "v0.3.18.252432")
+	if err := runGit(t.Context(), dir, "clone", "-q", upstream, checkout); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"fetch.sh", "apply-patches.sh"} {
+		src, err := os.ReadFile(filepath.Join("../../scripts", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(dir, "recipe/scripts", name), string(src), 0o755)
+	}
+	for _, want := range []string{"first", "second"} {
+		write(t, filepath.Join(dir, "recipe/patches/01.patch"), "diff --git a/file.txt b/file.txt\n--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-upstream\n+"+want+"\n", 0o600)
+		if _, err := script(t, dir, filepath.Join(dir, "recipe/scripts/fetch.sh"), []string{"GMSCORE_ROOT=" + checkout}, "v0.3.18.252432"); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(filepath.Join(checkout, "file.txt"))
+		if err != nil || string(got) != want+"\n" {
+			t.Errorf("%q, %v, want %q", got, err, want)
+		}
+	}
+}
+
+func TestDraftsOfAnotherCommitAreDropped(t *testing.T) {
+	dir := t.TempDir()
+	drop, err := filepath.Abs("../../scripts/drop-stale-drafts.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "releases.json"), `[
+		{"id": 1, "tag_name": "0.3.18.252432-r2", "draft": true, "target_commitish": "old"},
+		{"id": 2, "tag_name": "0.3.18.252432-r2", "draft": true, "target_commitish": "new"},
+		{"id": 3, "tag_name": "0.3.18.252432-r2", "draft": false, "target_commitish": "old"},
+		{"id": 4, "tag_name": "0.3.18.252432", "draft": true, "target_commitish": "old"}
+	]`, 0o600)
+	write(t, filepath.Join(dir, "bin/gh"), "#!/bin/sh\ncase \"$*\" in\n*DELETE*) echo \"$*\" >>\""+dir+"/deleted\" ;;\n*) cat \""+dir+"/releases.json\" ;;\nesac\n", 0o755)
+	env := []string{"GH_REPO=popcan-app/services", "PATH=" + filepath.Join(dir, "bin") + ":" + os.Getenv("PATH")}
+	if out, err := script(t, dir, drop, env, "0.3.18.252432-r2", "new"); err != nil {
+		t.Fatal(out, err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "deleted"))
+	if err != nil || string(got) != "api -X DELETE repos/popcan-app/services/releases/1\n" {
+		t.Errorf("%q, %v", got, err)
 	}
 }
 

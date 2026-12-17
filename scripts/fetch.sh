@@ -10,7 +10,7 @@ root=${GMSCORE_ROOT:-$PWD/gmscore}
 if [[ -d $root/.git ]]; then
   git -C "$root" fetch --depth 1 origin "refs/tags/$tag:refs/tags/$tag"
   git -C "$root" checkout --force "$tag"
-  git -C "$root" clean -fdx -e .popcan-patched
+  git -C "$root" clean -fdx
 else
   rm -rf "$root"
   git clone --depth 1 --branch "$tag" --recurse-submodules --shallow-submodules \

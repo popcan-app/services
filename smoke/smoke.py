@@ -9,7 +9,8 @@ import time
 NAME, KEEP = sys.argv[1], len(sys.argv) > 2
 WORK = os.path.dirname(os.path.abspath(__file__))
 GMS, VENDING = "com.google.android.gms", "com.android.vending"
-CHECKIN = "content://com.google.android.gms.microg.settings/check-in"
+SETTINGS = "content://com.google.android.gms.microg.settings/"
+CHECKIN = SETTINGS + "check-in"
 NFT = """
 add table inet smoke
 flush table inet smoke
@@ -46,8 +47,21 @@ def packets(package):
     return next((e["elem"]["counter"]["packets"] for e in elements if e["elem"]["val"] == uids[package]), 0)
 
 
-def connected():
-    return bool(re.search(r":5228\b", network("ss", "-Htn", "state", "established")))
+def connected(state="established"):
+    return bool(re.search(r":5228\b", network("ss", "-Htn", "state", state)))
+
+
+def probe(*arguments):
+    flags = [part for pair in environment for part in ("-e", pair)]
+    return subprocess.Popen(
+        ["docker", "exec", "-u", "0", *flags, NAME, "/system/bin/am", "instrument", "-w", *arguments, "app.example.probe/.Probe"],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+
+
+def replies(process):
+    output = process.communicate(timeout=90)[0]
+    found = re.search(r"INSTRUMENTATION_RESULT: replies=(.*)", output)
+    return found[1].strip() if found else output.strip()[-300:]
 
 
 def log():
@@ -152,7 +166,7 @@ def off_after_restart():
     before = identity()
     restart()
     time.sleep(90)
-    check("off after a restart sends nothing", packets(GMS) == 0 and not connected(), packets(GMS))
+    check("off after a restart sends nothing", packets(GMS) == 0 and packets(VENDING) == 0 and not connected(), f"{packets(GMS)} gms, {packets(VENDING)} vending")
     check("off after a restart leaves the check-in alone", identity() == before)
 
 
@@ -183,6 +197,58 @@ def synthetic():
     mode("synthetic")
     restart()
     within("synthetic keeps the push connection, as the README says", connected, 120)
+
+
+def off_while_connecting():
+    mode("off")
+    until(lambda: not connected(), 60)
+    time.sleep(5)
+    network("nft", "-f", "-", stdin=f"add table inet hold\nadd chain inet hold out {{ type filter hook output priority 0; }}\nadd rule inet hold out meta skuid {uids[GMS]} tcp dport {{ 5228, 443 }} drop\n")
+    mode("real")
+    within("real tries to connect while the network holds it back", lambda: connected("syn-sent"), 60)
+    mode("off")
+    time.sleep(3)
+    network("nft", "delete", "table", "inet", "hold")
+    time.sleep(40)
+    at = packets(GMS)
+    time.sleep(20)
+    check("off stops a connection that was being made", not connected() and packets(GMS) == at, f"connected: {connected()}, {packets(GMS) - at} packets")
+
+
+def registrations():
+    sh("docker", "cp", f"{WORK}/new/probe.apk", f"{NAME}:/data/local/tmp/probe.apk")
+    answer = android("/system/bin/pm", "install", "-r", "/data/local/tmp/probe.apk")
+    check("the app that asks for push is installed", "Success" in answer, answer[-160:])
+    mode("off")
+    time.sleep(3)
+    answer = replies(probe())
+    check("off refuses an app", answer == "{SERVICE_NOT_AVAILABLE=1}", answer)
+    mode("synthetic")
+    time.sleep(3)
+    answer = replies(probe())
+    check("synthetic gives an app a token made on the phone", answer == "{local=1}", answer)
+    android("/system/bin/content", "update", "--uri", SETTINGS + "gcm", "--bind", "gcm_confirm_new_apps:b:true")
+    answer = replies(probe())
+    check("synthetic does so too when new apps have to be confirmed", answer == "{local=1}", answer)
+    android("/system/bin/content", "update", "--uri", SETTINGS + "gcm", "--bind", "gcm_confirm_new_apps:b:false")
+    answer = replies(probe("-e", "delete", "1"))
+    check("synthetic deletes that token", answer == "{unregistered=1}", answer)
+
+
+def off_while_registering():
+    mode("real")
+    within("real connects before the registrations", connected, 120)
+    asked = probe("-e", "count", "20")
+    time.sleep(3)
+    mode("off")
+    time.sleep(3)
+    at = packets(GMS)
+    answer = replies(asked)
+    time.sleep(12)
+    sent = packets(GMS) - at
+    check("off stops registrations that wait for their turn", sent == 0, f"{sent} packets")
+    count = sum(int(n) for n in re.findall(r"=(\d+)", answer))
+    check("every one of them gets an answer", count == 20 and "SERVICE_NOT_AVAILABLE" in answer, answer)
 
 
 def upgrade():
@@ -228,7 +294,7 @@ def phone(image, *steps):
 
 try:
     phone(f"{NAME}:old", upgrade_from_first)
-    phone(f"{NAME}:new", installed, real, off_while_running, off_after_restart, off_from_nothing, real_again, synthetic, silent, upgrade)
+    phone(f"{NAME}:new", installed, real, off_while_running, off_after_restart, off_from_nothing, real_again, off_while_connecting, registrations, off_while_registering, synthetic, silent, upgrade)
 finally:
     if not KEEP:
         sh("docker", "rm", "-f", NAME)

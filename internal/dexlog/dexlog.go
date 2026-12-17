@@ -92,7 +92,11 @@ func (d image) forbiddenMethod(index uint32, owner, name string) bool {
 	case "Landroid/util/Log;":
 		return slices.Contains([]string{"v", "d", "i", "w", "e", "wtf", "println"}, name)
 	case "Ljava/util/logging/Logger;":
-		return name == "getLogger" || name == "getAnonymousLogger"
+		return name == "getLogger" || name == "getAnonymousLogger" || name == "getGlobal"
+	case "Ljava/util/logging/LogManager;":
+		return name == "getLogger"
+	case "Landroid/util/LogPrinter;":
+		return name == "<init>"
 	}
 	return name == "printStackTrace" && d.takesNothing(index)
 }

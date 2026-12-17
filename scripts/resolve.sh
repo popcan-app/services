@@ -14,7 +14,7 @@ if [[ $target == latest ]]; then
       | (.ref | sub("^refs/tags/"; "")) as $tag
       | select($tag | test("^v0\\.3\\.[0-9]+(\\.[0-9]+)?\\.[0-9]{6}$"))
       | {tag: $tag, version: ($tag | sub("^v"; "")), parts: ($tag | sub("^v"; "") | split(".") | map(tonumber)), sha: .object.sha}
-    ] | max_by(.parts) // error("no upstream release tag found")
+    ] | max_by(.parts | if length == 4 then .[:3] + [0] + .[3:] else . end) // error("no upstream release tag found")
   ' <<<"$refs")
 else
   tag=$target
@@ -35,7 +35,7 @@ sha=$(jq -r .sha <<<"$row")
 revisions=$(cd "$(dirname "$0")/.." && pwd)/revisions.toml
 revision=$(awk -F ' = ' -v key="\"$version\"" '$1 == key { print $2 }' "$revisions")
 revision=${revision:-1}
-[[ $revision =~ ^([1-9]|1[0-9])$ ]] || { echo "resolve: the revision of $version is '$revision', not one number from 1 to 19" >&2; exit 1; }
+[[ $revision =~ ^[1-9]$ ]] || { echo "resolve: the revision of $version is '$revision', not one number from 1 to 9" >&2; exit 1; }
 [[ $revision == 1 ]] || version="$version-r$revision"
 
 jq -c --arg arches "$arches" --arg tag "$tag" --arg version "$version" --arg sha "$sha" --argjson revision "$revision" \

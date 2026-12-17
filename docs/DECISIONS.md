@@ -22,7 +22,7 @@ microG wrote the number of the device and its security token to logcat: `McsOutp
 
 `06-quiet-log.patch` rewrites the bytecode of both applications and their libraries instead. A warning or an error keeps the class, the method, the line, the type of the exception and its stack, without messages, because exceptions of microG carry answers of the server. Everything below a warning goes. Constant messages go too: telling them apart is not worth the code when the line number says the same.
 
-`servicesctl check-apk` reads the finished packages and fails the build when a call is left, for example after a change of the Android Gradle plugin or a new way to log. It finds hundreds of such calls in the release `0.3.18.252432`. Out of its sight are reflection, native code, WebView, and what DroidGuard downloads.
+`servicesctl check-apk` reads the finished packages and fails the build when a call is left, for example after a change of the Android Gradle plugin or a new way to log. It finds hundreds of such calls in the release `0.3.18.252432`. It looks at every file that is a dex file, whatever its name. Out of its sight are reflection, native code, WebView, and what DroidGuard downloads.
 
 The alternative for a debug build, honouring `gcm_full_log`, was rejected: a setting that writes tokens to a log which the panel and agents can read will be left on one day.
 
@@ -32,19 +32,21 @@ Extends 1. `off` stopped only the registration of apps, while microG checked in 
 
 A content-triggered job watches the setting. An observer in the process would miss a change while Android has frozen or stopped it, and then `real` would do nothing until the next restart.
 
-`synthetic` still checks in and keeps the connection, as before. Tokens made on the phone (`popcan:`) are now deleted on the phone in every mode, Google never knew them.
+`synthetic` still checks in and keeps the connection, as before. The mode is read again at the last moment, right before a registration is sent and after the TLS handshake of the push connection: registrations wait in a queue, and a connection can take a minute, so a check at the start let both through after a change to `off`.
+
+Tokens made on the phone (`popcan:`) are now deleted on the phone in every mode, Google never knew them.
 
 ## 7. A revision for a second release of one upstream version (2026-12-17)
 
 The release `0.3.18.252432` has the version code `252432037`, and upstream's scheme gives `252432038` to its next minor version, so there was no room for a fix. The codes are now
 
-- `com.google.android.gms`: `<gms version> * 1000 + <minor> * 20 + <revision>`, for example `252432362`
-- `com.android.vending`: `80000000 + <vending version> * 100 + <minor> * 20 + <revision>`, for example `84022962`
+- `com.google.android.gms`: `<gms version> * 1000 + <minor> * 30 + <point> * 10 + <revision>`, for example `252432542`
+- `com.android.vending`: `80000000 + <vending version> * 100 + <minor> * 30 + <point> * 10 + <revision>`, for example `84023142`
 
-with a revision from 1 to 19. They are above both published codes and rise with the revision and with every upstream version, because neither the gms version nor the minor version ever goes down. The part below 1000 carries no meaning for apps: microG itself cuts it off where it states its version. A package of upstream's own for the same version has a lower code, which is of no use to anybody: its certificate is another one.
+with a revision from 1 to 9. The point is the last number of an upstream point release such as `0.3.16.1` and 0 otherwise; upstream's own code takes it for the minor version and would go down. The build stops at a point above 2, upstream has had one point release so far. They are above both published codes and rise with the revision and with every upstream version, because neither the gms version nor the minor version ever goes down. The part below 1000 carries no meaning for apps: microG itself cuts it off where it states its version. A package of upstream's own for the same version has a lower code, which is of no use to anybody: its certificate is another one.
 
-The revision stands in `revisions.toml` and not in the number of releases or commits, so that the same commit always builds the same version and a release is a decision. The workflow compares the patches with the tag of the existing release and refuses a change without a new revision; before, it skipped the build in silence.
+The revision stands in `revisions.toml` and not in the number of releases or commits, so that the same commit always builds the same version and a release is a decision. The workflow compares the patches with the tag of the existing release and refuses a change without a new revision; before, it skipped the build in silence. A draft that a failed run left is deleted when another commit builds the same version, or the release would mix packages from two states of the patches.
 
 ## 8. The smoke test is run by hand (2026-12-17)
 
-`scripts/smoke.sh` needs a kernel with binder and checks in at Google for real, so CI does not run it. It signs with a throwaway key, and signs the first release again with the same key to try the upgrade.
+`scripts/smoke.sh` needs a kernel with binder and checks in at Google for real, so CI does not run it. A small app in `smoke/probe` asks for push the way Firebase does, with a made-up sender; it exists only in the test. It signs with a throwaway key, and signs the first release again with the same key to try the upgrade.
