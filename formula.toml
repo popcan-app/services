@@ -1,2 +1,7 @@
 [repo]
 name = "services"
+
+[[allow]]
+check = "IMG-ROOT"
+path = "smoke/Dockerfile"
+reason = "a throwaway test image on top of the Android image, whose init runs as root; it is never published (docs/SMOKE.md)"
