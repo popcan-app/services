@@ -246,7 +246,7 @@ func TestPublishReplacesAnUnfinishedDraft(t *testing.T) {
 	}
 	write(t, filepath.Join(dir, "releases.json"), `[
 		{"id": 1, "tag_name": "0.3.18.252432-r2", "draft": true},
-		{"id": 2, "tag_name": "0.3.18.252432-r2", "draft": false},
+		{"id": 2, "tag_name": "0.3.17.252432", "draft": false},
 		{"id": 3, "tag_name": "0.3.18.252432", "draft": true}
 	]`, 0o600)
 	write(t, filepath.Join(dir, "dist/a.apk"), "a", 0o600)
@@ -254,6 +254,9 @@ func TestPublishReplacesAnUnfinishedDraft(t *testing.T) {
 	env := []string{"GH_REPO=popcan-app/services", "GITHUB_SHA=new", "PATH=" + filepath.Join(dir, "bin") + ":" + os.Getenv("PATH")}
 	if out, err := script(t, dir, publish, env, "0.3.18.252432-r2", "dist", "notes.md"); err != nil {
 		t.Fatal(out, err)
+	}
+	if out, err := script(t, dir, publish, env, "0.3.17.252432", "dist", "notes.md"); err == nil {
+		t.Errorf("a published version was published again: %s", out)
 	}
 	got, err := os.ReadFile(filepath.Join(dir, "calls"))
 	want := "api -X DELETE\nrelease create 0.3.18.252432-r2\nrelease edit 0.3.18.252432-r2\n"
