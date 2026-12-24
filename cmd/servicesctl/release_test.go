@@ -65,6 +65,18 @@ func TestTheUpstreamBuildSeesNoSecrets(t *testing.T) {
 	}
 }
 
+func TestAPushBuildsOnlyChangedPackages(t *testing.T) {
+	t.Parallel()
+	src, err := os.ReadFile("../../.github/workflows/build.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "    paths:\n      - patches/**\n      - scripts/build.sh\n      - revisions.toml\n\n"
+	if !strings.Contains(string(src), want) {
+		t.Error("the push trigger lists other paths")
+	}
+}
+
 type signing struct {
 	dir string
 	env []string

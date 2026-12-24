@@ -17,9 +17,8 @@ on:
     branches: [main]
     paths:
       - patches/**
-      - scripts/**
+      - scripts/build.sh
       - revisions.toml
-      - .github/workflows/build.yml
 
 concurrency:
   group: build-services-${{ github.ref }}

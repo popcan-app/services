@@ -60,3 +60,5 @@ Both jobs that name the key use the environment `release`, so the key can move f
 The Gradle cache is gone from the release build, because every job on `main` could write it. A release is rare, and downloading the dependencies again costs a few minutes.
 
 All architectures are published by one job, so a release is either complete or a draft. This supersedes the last sentence of 7: a draft of the same version is always deleted, whichever commit started it. A run on another branch than `main` builds nothing.
+
+A push starts the workflow only when it changes what is in the packages: `patches/`, `scripts/build.sh` or `revisions.toml`. A change to the workflow or another script used to start it too, and so released whatever upstream had tagged since. A new upstream version comes with the weekly run or a manual one.
