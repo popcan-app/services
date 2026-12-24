@@ -77,7 +77,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 }
 
 func checkRecipe(dir string, out io.Writer) error {
-	for _, script := range []string{"resolve.sh", "fetch.sh", "apply-patches.sh", "build.sh", "package.sh", "notes.sh", "check-revision.sh", "drop-stale-drafts.sh"} {
+	for _, script := range []string{"resolve.sh", "fetch.sh", "apply-patches.sh", "build.sh", "collect.sh", "package.sh", "publish.sh", "notes.sh", "check-revision.sh"} {
 		info, err := os.Stat(filepath.Join(dir, "scripts", script))
 		if err != nil {
 			return fmt.Errorf("script %s: %w", script, err)

@@ -27,28 +27,25 @@ concurrency:
 
 permissions: {}
 
+env:
+  MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
   resolve:
     runs-on: ubuntu-24.04
+    if: github.ref == 'refs/heads/main'
     permissions:
       contents: read
+    timeout-minutes: 10
     outputs:
       matrix: ${{ steps.resolve.outputs.matrix }}
-      expected_apks: ${{ steps.resolve.outputs.expected_apks }}
-      signing: ${{ steps.signing.outputs.ready }}
+      version: ${{ steps.resolve.outputs.version }}
+      ready: ${{ steps.released.outputs.ready }}
     steps:
-      - name: Check the signing key
-        id: signing
-        env:
-          KEY: ${{ secrets.POPCAN_SIGNING_KEY_PK8_B64 }}
-          CERT: ${{ secrets.POPCAN_SIGNING_CERT_PEM_B64 }}
-        run: |
-          if [[ -n $KEY && -n $CERT ]]; then
-            echo "ready=true" >>"$GITHUB_OUTPUT"
-          else
-            echo "::warning::POPCAN_SIGNING_KEY_PK8_B64 and POPCAN_SIGNING_CERT_PEM_B64 are not set, so nothing is built or released"
-          fi
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -58,12 +55,14 @@ jobs:
         id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.version || 'latest' }}
+          ARCHES: ${{ inputs.arches || 'x86_64,arm64' }}
         run: |
-          rows=$(recipe/scripts/resolve.sh "${{ inputs.version || 'latest' }}" "${{ inputs.arches || 'x86_64,arm64' }}")
-          echo "matrix={\"include\":$rows}" >>"$GITHUB_OUTPUT"
-          count=$(jq 'length' <<<"$rows")
-          echo "expected_apks=$(( count * 2 ))" >>"$GITHUB_OUTPUT"
-          echo "version=$(jq -r '.[0].version' <<<"$rows")" >>"$GITHUB_OUTPUT"
+          rows=$(recipe/scripts/resolve.sh "$TARGET" "$ARCHES")
+          {
+            echo "matrix={\"include\":$rows}"
+            echo "version=$(jq -r '.[0].version' <<<"$rows")"
+          } >>"$GITHUB_OUTPUT"
 
       - name: Refuse changed patches without a new revision
         working-directory: recipe
@@ -71,67 +70,56 @@ jobs:
           VERSION: ${{ steps.resolve.outputs.version }}
         run: scripts/check-revision.sh "$VERSION"
 
-  build:
+      - name: Skip if already released
+        id: released
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.resolve.outputs.version }}
+        run: |
+          tags=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name')
+          if grep -Fx -- "$VERSION" <<<"$tags" >/dev/null; then
+            echo "::notice::$VERSION is already released"
+          else
+            echo "ready=true" >>"$GITHUB_OUTPUT"
+          fi
+
+  key:
     needs: resolve
-    if: needs.resolve.outputs.signing == 'true'
+    if: needs.resolve.outputs.ready == 'true'
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - name: Check that the signing key is set
+        env:
+          READY: ${{ secrets.POPCAN_SIGNING_KEY_PK8_B64 != '' && secrets.POPCAN_SIGNING_CERT_PEM_B64 != '' }}
+        run: |
+          [[ $READY == true ]] || { echo "::error::POPCAN_SIGNING_KEY_PK8_B64 and POPCAN_SIGNING_CERT_PEM_B64 are not set, so nothing is built or released"; exit 1; }
+
+  build:
+    needs: [resolve, key]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.resolve.outputs.matrix) }}
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      contents: read
     env:
       VERSION: ${{ matrix.version }}
       REVISION: ${{ matrix.revision }}
       TAG: ${{ matrix.tag }}
       COMMIT: ${{ matrix.commit }}
       ARCH: ${{ matrix.arch }}
-      EXPECTED_APKS: ${{ needs.resolve.outputs.expected_apks }}
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      POPCAN_SIGNING_KEY_PK8_B64: ${{ secrets.POPCAN_SIGNING_KEY_PK8_B64 }}
-      POPCAN_SIGNING_CERT_PEM_B64: ${{ secrets.POPCAN_SIGNING_CERT_PEM_B64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: recipe
           persist-credentials: false
 
-      - name: Drop a draft that another commit started
-        run: recipe/scripts/drop-stale-drafts.sh "$VERSION" "$GITHUB_SHA"
-
-      - name: Skip if already released
-        id: existing
-        run: |
-          rel=$(gh api "repos/$GH_REPO/releases?per_page=30" \
-            --jq "[.[] | select(.tag_name == \"$VERSION\")] | sort_by(.id) | .[0] // empty")
-          if [[ -n $rel ]] && jq -e --arg g "gms-$VERSION-$ARCH.apk" --arg v "vending-$VERSION-$ARCH.apk" \
-            '([.assets[].name] | index($g) != null) and ([.assets[].name] | index($v) != null)' <<<"$rel" >/dev/null; then
-            if [[ $(jq -r '.draft' <<<"$rel") == true ]]; then
-              apk_count=$(jq '[.assets[] | select(.name | endswith(".apk"))] | length' <<<"$rel")
-              if (( apk_count >= EXPECTED_APKS )); then
-                gh release edit "$VERSION" --draft=false --latest || true
-              fi
-            fi
-            echo "done=true" >>"$GITHUB_OUTPUT"
-          fi
-
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.existing.outputs.done != 'true'
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ matrix.tag }}-${{ hashFiles('recipe/patches/*.patch') }}
-          restore-keys: |
-            gradle-${{ runner.os }}-${{ matrix.tag }}-
-            gradle-${{ runner.os }}-
-
       - name: Configure Java and Android SDK
-        if: steps.existing.outputs.done != 'true'
         run: |
           sdk_root=${ANDROID_HOME:-/usr/local/lib/android/sdk}
           echo "ANDROID_HOME=$sdk_root" >>"$GITHUB_ENV"
@@ -143,103 +131,78 @@ jobs:
           yes | "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
 
       - name: Fetch and patch upstream
-        if: steps.existing.outputs.done != 'true'
         run: |
           recipe/scripts/fetch.sh "$TAG" "$COMMIT"
           recipe/scripts/apply-patches.sh gmscore
 
       - name: Build APKs
-        if: steps.existing.outputs.done != 'true'
         run: recipe/scripts/build.sh "$ARCH" "$REVISION"
 
-      - if: steps.existing.outputs.done != 'true'
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - name: Collect the unsigned APKs
+        run: recipe/scripts/collect.sh "$VERSION" "$ARCH" unsigned
 
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
-        if: steps.existing.outputs.done != 'true'
-        env:
-          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          name: unsigned-${{ matrix.arch }}
+          path: unsigned/
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
+
+  release:
+    needs: [resolve, build]
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: recipe
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: unsigned-*
+          path: unsigned
+          merge-multiple: true
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          version: 2026.11.9
+          sha256: f13f3e5ec88807e0161669b3aa07a91d84478cdf1e95b5b92b63f85a25d42395
           working_directory: recipe
-
-      - name: Package and sign
-        if: steps.existing.outputs.done != 'true'
+          cache: false
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - name: Look for log calls with content
+        run: mise exec -C recipe -- go run ./cmd/servicesctl check-apk "$PWD"/unsigned/*.apk
+      - name: Sign with the release key
         env:
-          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+          MATRIX: ${{ needs.resolve.outputs.matrix }}
+          POPCAN_SIGNING_KEY_PK8_B64: ${{ secrets.POPCAN_SIGNING_KEY_PK8_B64 }}
+          POPCAN_SIGNING_CERT_PEM_B64: ${{ secrets.POPCAN_SIGNING_CERT_PEM_B64 }}
         run: |
-          recipe/scripts/package.sh "$VERSION" "$ARCH" dist
-          mise exec -C recipe -- go run ./cmd/servicesctl check-apk "$PWD"/dist/*.apk
-          cosign sign-blob --yes --bundle "dist/SHA256SUMS-$ARCH.txt.sigstore.json" "dist/SHA256SUMS-$ARCH.txt"
+          for arch in $(jq -r '.include[].arch' <<<"$MATRIX"); do
+            recipe/scripts/package.sh "$VERSION" "$arch" unsigned dist
+          done
+      - name: Sign the checksums
+        run: |
+          for sums in dist/SHA256SUMS-*.txt; do
+            cosign sign-blob --yes --bundle "$sums.sigstore.json" "$sums"
+          done
           recipe/scripts/notes.sh "$VERSION" >notes.md
-
       - name: Attest build provenance
-        if: steps.existing.outputs.done != 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             dist/*.apk
-            dist/metadata-${{ matrix.arch }}.json
-            dist/SHA256SUMS-${{ matrix.arch }}.txt
-
-      - name: Publish release assets
-        if: steps.existing.outputs.done != 'true'
-        run: |
-          published_ok=false
-          for n in 1 2 3 4 5; do
-            rel=$(gh api "repos/$GH_REPO/releases?per_page=30" \
-              --jq "[.[] | select(.tag_name == \"$VERSION\")] | sort_by(.id) | .[0] // empty")
-            if [[ -z $rel && $ARCH != x86_64 ]]; then
-              sleep 15
-              rel=$(gh api "repos/$GH_REPO/releases?per_page=30" \
-                --jq "[.[] | select(.tag_name == \"$VERSION\")] | sort_by(.id) | .[0] // empty")
-            fi
-            if [[ -z $rel ]]; then
-              created_id=$(gh api -X POST "repos/$GH_REPO/releases" \
-                -f tag_name="$VERSION" \
-                -f target_commitish="$GITHUB_SHA" \
-                -f name="Popcan Services $VERSION" \
-                -f body="$(cat notes.md)" \
-                -F draft=true \
-                --jq '.id' || true)
-              sleep 3
-              rel=$(gh api "repos/$GH_REPO/releases?per_page=30" \
-                --jq "[.[] | select(.tag_name == \"$VERSION\")] | sort_by(.id) | .[0] // empty")
-              winner_id=$(jq -r '.id // empty' <<<"$rel")
-              if [[ -n $created_id && -n $winner_id && $created_id != "$winner_id" ]]; then
-                gh api -X DELETE "repos/$GH_REPO/releases/$created_id" || true
-                sleep 2
-              fi
-            fi
-            rel_id=$(jq -r '.id // empty' <<<"$rel")
-            is_draft=$(jq -r '.draft' <<<"$rel")
-            if [[ -z $rel_id ]]; then
-              sleep $((n * 30)); continue
-            fi
-            if [[ $is_draft != true ]]; then
-              if jq -e --arg g "gms-$VERSION-$ARCH.apk" --arg v "vending-$VERSION-$ARCH.apk" \
-                '([.assets[].name] | index($g) != null) and ([.assets[].name] | index($v) != null)' <<<"$rel" >/dev/null; then
-                published_ok=true
-                break
-              fi
-              echo "release $VERSION is already published without $ARCH assets" >&2
-              exit 1
-            fi
-            gh release upload "$VERSION" dist/*.apk "dist/metadata-$ARCH.json" "dist/SHA256SUMS-$ARCH.txt" "dist/SHA256SUMS-$ARCH.txt.sigstore.json" --clobber || {
-              sleep $((n * 30)); continue
-            }
-            apk_count=$(gh api "repos/$GH_REPO/releases/$rel_id/assets?per_page=100" \
-              --jq '[.[] | select(.name | endswith(".apk"))] | length')
-            if (( apk_count >= EXPECTED_APKS )); then
-              gh release edit "$VERSION" --draft=false --latest || {
-                draft_now=$(gh api "repos/$GH_REPO/releases/$rel_id" --jq '.draft' || echo true)
-                if [[ $draft_now == false ]]; then
-                  published_ok=true
-                  break
-                fi
-                sleep $((n * 30)); continue
-              }
-            fi
-            published_ok=true
-            break
-          done
-          [[ $published_ok == true ]]
+            dist/metadata-*.json
+            dist/SHA256SUMS-*.txt
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: recipe/scripts/publish.sh "$VERSION" dist notes.md

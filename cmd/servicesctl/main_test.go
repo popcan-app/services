@@ -218,29 +218,6 @@ func TestFetchPatchesAnExistingCheckoutAgain(t *testing.T) {
 	}
 }
 
-func TestDraftsOfAnotherCommitAreDropped(t *testing.T) {
-	dir := t.TempDir()
-	drop, err := filepath.Abs("../../scripts/drop-stale-drafts.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	write(t, filepath.Join(dir, "releases.json"), `[
-		{"id": 1, "tag_name": "0.3.18.252432-r2", "draft": true, "target_commitish": "old"},
-		{"id": 2, "tag_name": "0.3.18.252432-r2", "draft": true, "target_commitish": "new"},
-		{"id": 3, "tag_name": "0.3.18.252432-r2", "draft": false, "target_commitish": "old"},
-		{"id": 4, "tag_name": "0.3.18.252432", "draft": true, "target_commitish": "old"}
-	]`, 0o600)
-	write(t, filepath.Join(dir, "bin/gh"), "#!/bin/sh\ncase \"$*\" in\n*DELETE*) echo \"$*\" >>\""+dir+"/deleted\" ;;\n*) cat \""+dir+"/releases.json\" ;;\nesac\n", 0o755)
-	env := []string{"GH_REPO=popcan-app/services", "PATH=" + filepath.Join(dir, "bin") + ":" + os.Getenv("PATH")}
-	if out, err := script(t, dir, drop, env, "0.3.18.252432-r2", "new"); err != nil {
-		t.Fatal(out, err)
-	}
-	got, err := os.ReadFile(filepath.Join(dir, "deleted"))
-	if err != nil || string(got) != "api -X DELETE repos/popcan-app/services/releases/1\n" {
-		t.Errorf("%q, %v", got, err)
-	}
-}
-
 func TestChangedPatchesNeedANewRevision(t *testing.T) {
 	dir := t.TempDir()
 	git := func(args ...string) {

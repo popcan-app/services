@@ -50,3 +50,13 @@ The revision stands in `revisions.toml` and not in the number of releases or com
 ## 8. The smoke test is run by hand (2026-12-17)
 
 `scripts/smoke.sh` needs a kernel with binder and checks in at Google for real, so CI does not run it. A small app in `smoke/probe` asks for push the way Firebase does, with a made-up sender; it exists only in the test. It signs with a throwaway key, and signs the first release again with the same key to try the upgrade.
+
+## 9. Upstream code is built without secrets, signing is a job of its own (2026-12-24)
+
+The build runs the Gradle scripts of microG and of all its dependencies. That job has a read-only token, no secrets and no cache, and hands over the unsigned packages with their checksums. The `release` job runs none of that code: it checks the checksums, looks for log calls with `servicesctl check-apk`, signs, attests and publishes. The signing key is only in the environment of the signing step, and `scripts/package.sh` takes it out of the environment before it starts any other program.
+
+Both jobs that name the key use the environment `release`, so the key can move from the repository's secrets to that environment without a change here.
+
+The Gradle cache is gone from the release build, because every job on `main` could write it. A release is rare, and downloading the dependencies again costs a few minutes.
+
+All architectures are published by one job, so a release is either complete or a draft. This supersedes the last sentence of 7: a draft of the same version is always deleted, whichever commit started it. A run on another branch than `main` builds nothing.

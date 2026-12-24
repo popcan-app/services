@@ -241,7 +241,8 @@ func ValidatePackageScript(src []byte) error {
 		"SHA256SUMS-$arch.txt",
 		"zipalign",
 		"apksigner",
-		"certificate SHA-256 digest: $cert_sha256",
+		"certificate SHA-256 digest: ",
+		`[[ $found == "$cert_sha256" ]]`,
 		"zipfile.ZIP_STORED",
 	}
 	for _, needle := range required {
